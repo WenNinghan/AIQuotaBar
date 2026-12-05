@@ -1,0 +1,307 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace AIQuotaBar
+{
+    public class QuotaWindow
+    {
+        public string Label { get; set; }
+        public string ShortLabel { get; set; }
+        public int WindowMinutes { get; set; }
+        public double RemainingPercent { get; set; }
+        public double UsedPercent { get; set; }
+        public long ResetAtUnix { get; set; }
+        public bool HasResetTime { get; set; }
+
+        public QuotaWindow()
+        {
+            Label = "";
+            ShortLabel = "";
+        }
+
+        public double GetDisplayPercent(bool showRemaining)
+        {
+            double val = showRemaining ? RemainingPercent : UsedPercent;
+            if (val < 0.0) val = 0.0;
+            if (val > 100.0) val = 100.0;
+            return val;
+        }
+    }
+
+    public class ProviderQuota
+    {
+        public string Id { get; set; }
+        public string DisplayName { get; set; }
+        public string PoolTag { get; set; }
+        public string AccentHex { get; set; }
+        public string TrackHex { get; set; }
+        public QuotaWindow PrimaryWindow { get; set; }
+        public QuotaWindow SecondaryWindow { get; set; }
+        public long FetchedAtUnix { get; set; }
+        public bool IsCached { get; set; }
+        public bool HasData { get; set; }
+        public string StatusMessage { get; set; }
+
+        public ProviderQuota()
+        {
+            Id = "";
+            DisplayName = "";
+            PoolTag = "";
+            AccentHex = "#0E9F7F";
+            TrackHex = "#E5E7EB";
+            StatusMessage = "";
+        }
+
+        // The window that runs out first (lowest remaining) is what actually limits usage.
+        public QuotaWindow GetBottleneck()
+        {
+            if (PrimaryWindow == null) return SecondaryWindow;
+            if (SecondaryWindow == null) return PrimaryWindow;
+            return SecondaryWindow.RemainingPercent < PrimaryWindow.RemainingPercent ? SecondaryWindow : PrimaryWindow;
+        }
+
+        public QuotaWindow GetOtherWindow(QuotaWindow w)
+        {
+            if (w == null) return null;
+            if (w == PrimaryWindow) return SecondaryWindow;
+            return PrimaryWindow;
+        }
+
+        public ProviderQuota Clone()
+        {
+            ProviderQuota copy = new ProviderQuota();
+            copy.Id = Id;
+            copy.DisplayName = DisplayName;
+            copy.PoolTag = PoolTag;
+            copy.AccentHex = AccentHex;
+            copy.TrackHex = TrackHex;
+            copy.FetchedAtUnix = FetchedAtUnix;
+            copy.IsCached = IsCached;
+            copy.HasData = HasData;
+            copy.StatusMessage = StatusMessage;
+            if (PrimaryWindow != null)
+            {
+                copy.PrimaryWindow = new QuotaWindow
+                {
+                    Label = PrimaryWindow.Label,
+                    ShortLabel = PrimaryWindow.ShortLabel,
+                    WindowMinutes = PrimaryWindow.WindowMinutes,
+                    RemainingPercent = PrimaryWindow.RemainingPercent,
+                    UsedPercent = PrimaryWindow.UsedPercent,
+                    ResetAtUnix = PrimaryWindow.ResetAtUnix,
+                    HasResetTime = PrimaryWindow.HasResetTime
+                };
+            }
+            if (SecondaryWindow != null)
+            {
+                copy.SecondaryWindow = new QuotaWindow
+                {
+                    Label = SecondaryWindow.Label,
+                    ShortLabel = SecondaryWindow.ShortLabel,
+                    WindowMinutes = SecondaryWindow.WindowMinutes,
+                    RemainingPercent = SecondaryWindow.RemainingPercent,
+                    UsedPercent = SecondaryWindow.UsedPercent,
+                    ResetAtUnix = SecondaryWindow.ResetAtUnix,
+                    HasResetTime = SecondaryWindow.HasResetTime
+                };
+            }
+            return copy;
+        }
+    }
+
+    public class AppSettings
+    {
+        public bool ShowRemaining { get; set; }
+        public bool ShowTaskbarStrip { get; set; }
+        public int RefreshIntervalSeconds { get; set; }
+        public string AgyPath { get; set; }
+        public string CodexHome { get; set; }
+        public double CustomLeftDip { get; set; }
+
+        public AppSettings()
+        {
+            ShowRemaining = true;
+            ShowTaskbarStrip = true;
+            RefreshIntervalSeconds = 300;
+            AgyPath = "";
+            CodexHome = "";
+            CustomLeftDip = -1.0;
+        }
+    }
+
+    public class QuotaSnapshot
+    {
+        public ProviderQuota Codex { get; set; }
+        public ProviderQuota Antigravity { get; set; }
+        public ProviderQuota Claude { get; set; }
+        public long LastUpdatedUnix { get; set; }
+
+        public QuotaSnapshot()
+        {
+            Codex = CreateDefaultCodex();
+            Antigravity = CreateDefaultAntigravity();
+            Claude = CreateDefaultClaude();
+        }
+
+        public static ProviderQuota CreateDefaultCodex()
+        {
+            ProviderQuota q = new ProviderQuota();
+            q.Id = "codex";
+            q.DisplayName = "Codex";
+            q.PoolTag = "";
+            q.AccentHex = "#0E9F7F";
+            q.TrackHex = "#E5E7EB";
+            q.StatusMessage = "等待读取";
+            return q;
+        }
+
+        public static ProviderQuota CreateDefaultAntigravity()
+        {
+            ProviderQuota q = new ProviderQuota();
+            q.Id = "antigravity";
+            q.DisplayName = "Antigravity";
+            q.PoolTag = "Gemini 池";
+            q.AccentHex = "#7C3AED";
+            q.TrackHex = "#E5E7EB";
+            q.StatusMessage = "等待读取";
+            return q;
+        }
+
+        public static ProviderQuota CreateDefaultClaude()
+        {
+            ProviderQuota q = new ProviderQuota();
+            q.Id = "claude";
+            q.DisplayName = "Claude";
+            q.PoolTag = "反重力池";
+            q.AccentHex = "#D97757";
+            q.TrackHex = "#E5E7EB";
+            q.StatusMessage = "等待读取";
+            return q;
+        }
+
+        public List<ProviderQuota> AsList()
+        {
+            List<ProviderQuota> list = new List<ProviderQuota>();
+            list.Add(Codex);
+            list.Add(Antigravity);
+            list.Add(Claude);
+            return list;
+        }
+    }
+
+    public static class CacheStore
+    {
+        public static string BaseDir
+        {
+            get
+            {
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (string.IsNullOrEmpty(exeDir))
+                {
+                    exeDir = Environment.CurrentDirectory;
+                }
+                return exeDir.TrimEnd('\\');
+            }
+        }
+
+        public static string DataDir
+        {
+            get { return Path.Combine(BaseDir, "data"); }
+        }
+
+        public static string CacheFilePath
+        {
+            get { return Path.Combine(DataDir, "cache.json"); }
+        }
+
+        public static string SettingsFilePath
+        {
+            get { return Path.Combine(DataDir, "settings.json"); }
+        }
+
+        public static AppSettings LoadSettings()
+        {
+            try
+            {
+                if (File.Exists(SettingsFilePath))
+                {
+                    string json = File.ReadAllText(SettingsFilePath, Encoding.UTF8);
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    AppSettings loaded = ser.Deserialize<AppSettings>(json);
+                    if (loaded != null)
+                    {
+                        if (loaded.AgyPath == null) loaded.AgyPath = "";
+                        if (loaded.CodexHome == null) loaded.CodexHome = "";
+                        if (loaded.RefreshIntervalSeconds < 30)
+                        {
+                            loaded.RefreshIntervalSeconds = 300;
+                        }
+                        return loaded;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return new AppSettings();
+        }
+
+        public static void SaveSettings(AppSettings settings)
+        {
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                string json = ser.Serialize(settings);
+                File.WriteAllText(SettingsFilePath, json, new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+        }
+
+        public static QuotaSnapshot LoadCache()
+        {
+            try
+            {
+                if (File.Exists(CacheFilePath))
+                {
+                    string json = File.ReadAllText(CacheFilePath, Encoding.UTF8);
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    QuotaSnapshot snap = ser.Deserialize<QuotaSnapshot>(json);
+                    if (snap != null)
+                    {
+                        if (snap.Codex == null) snap.Codex = QuotaSnapshot.CreateDefaultCodex();
+                        if (snap.Antigravity == null) snap.Antigravity = QuotaSnapshot.CreateDefaultAntigravity();
+                        if (snap.Claude == null) snap.Claude = QuotaSnapshot.CreateDefaultClaude();
+                        if (snap.Codex.HasData) snap.Codex.IsCached = true;
+                        if (snap.Antigravity.HasData) snap.Antigravity.IsCached = true;
+                        if (snap.Claude.HasData) snap.Claude.IsCached = true;
+                        return snap;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return new QuotaSnapshot();
+        }
+
+        public static void SaveCache(QuotaSnapshot snapshot)
+        {
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                string json = ser.Serialize(snapshot);
+                File.WriteAllText(CacheFilePath, json, new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+        }
+    }
+}

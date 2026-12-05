@@ -1,0 +1,519 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+
+namespace AIQuotaBar
+{
+    public class QuotaAppController
+    {
+        private readonly Application _app;
+        private AppSettings _settings;
+        private QuotaSnapshot _snapshot;
+        private bool _isRefreshing;
+
+        private TaskbarStripWindow _stripWindow;
+        private PopupWindow _popupWindow;
+        private Forms.NotifyIcon _notifyIcon;
+        private Forms.ToolStripMenuItem _miStripToggle;
+        private Forms.ToolStripMenuItem _miModeToggle;
+        private Forms.ToolStripMenuItem _miAutoStartToggle;
+        private DispatcherTimer _refreshTimer;
+        private DispatcherTimer _uiTickTimer;
+
+        public QuotaAppController(Application app)
+        {
+            _app = app;
+        }
+
+        public void Start()
+        {
+            _settings = CacheStore.LoadSettings();
+            _snapshot = CacheStore.LoadCache();
+
+            _popupWindow = new PopupWindow();
+            _popupWindow.ToggleModeRequested += OnToggleMode;
+            _popupWindow.RefreshRequested += delegate { TriggerRefreshAsync(); };
+            _popupWindow.ToggleAutoStartRequested += OnToggleAutoStart;
+            _popupWindow.ExitRequested += ShutdownApp;
+
+            _stripWindow = new TaskbarStripWindow();
+            _stripWindow.StripClicked += TogglePopupFromStrip;
+            _stripWindow.RefreshRequested += delegate { TriggerRefreshAsync(); };
+            _stripWindow.ToggleModeRequested += OnToggleMode;
+            _stripWindow.ResetPositionRequested += OnResetPosition;
+            _stripWindow.HideStripRequested += delegate { SetTaskbarStripVisible(false); };
+            _stripWindow.ExitRequested += ShutdownApp;
+            _stripWindow.PositionChanged += OnStripPositionChanged;
+
+            SetupTrayIcon();
+            SyncAllViews();
+
+            if (_settings.ShowTaskbarStrip)
+            {
+                _stripWindow.Show();
+                _stripWindow.Reposition();
+            }
+
+            _refreshTimer = new DispatcherTimer();
+            _refreshTimer.Interval = TimeSpan.FromSeconds(_settings.RefreshIntervalSeconds);
+            _refreshTimer.Tick += delegate { TriggerRefreshAsync(); };
+            _refreshTimer.Start();
+
+            _uiTickTimer = new DispatcherTimer();
+            _uiTickTimer.Interval = TimeSpan.FromSeconds(30);
+            _uiTickTimer.Tick += delegate { SyncAllViews(); };
+            _uiTickTimer.Start();
+
+            TriggerRefreshAsync();
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        }
+
+        private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            // light/dark or accent change -> re-theme
+            _app.Dispatcher.BeginInvoke(new Action(SyncAllViews));
+        }
+
+        private void SetupTrayIcon()
+        {
+            _notifyIcon = new Forms.NotifyIcon();
+            _notifyIcon.Icon = Icons.CreateTrayIcon();
+            _notifyIcon.Text = "AIQuotaBar - Codex / Antigravity / Claude";
+            _notifyIcon.Visible = true;
+
+            Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
+
+            Forms.ToolStripMenuItem miOpen = new Forms.ToolStripMenuItem("显示额度面板");
+            miOpen.Click += delegate { ShowPopupNearTray(); };
+
+            Forms.ToolStripMenuItem miRefresh = new Forms.ToolStripMenuItem("立即刷新");
+            miRefresh.Click += delegate { TriggerRefreshAsync(); };
+
+            _miModeToggle = new Forms.ToolStripMenuItem("显示: 剩余");
+            _miModeToggle.Click += delegate { OnToggleMode(); };
+
+            _miStripToggle = new Forms.ToolStripMenuItem("显示任务栏常驻条");
+            _miStripToggle.Checked = _settings.ShowTaskbarStrip;
+            _miStripToggle.Click += delegate { SetTaskbarStripVisible(!_settings.ShowTaskbarStrip); };
+
+            _miAutoStartToggle = new Forms.ToolStripMenuItem("开机自启");
+            _miAutoStartToggle.Checked = AutoStartHelper.IsEnabled();
+            _miAutoStartToggle.Click += delegate { OnToggleAutoStart(); };
+
+            Forms.ToolStripMenuItem miExit = new Forms.ToolStripMenuItem("退出");
+            miExit.Click += delegate { ShutdownApp(); };
+
+            menu.Items.Add(miOpen);
+            menu.Items.Add(miRefresh);
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add(_miModeToggle);
+            menu.Items.Add(_miStripToggle);
+            menu.Items.Add(_miAutoStartToggle);
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add(miExit);
+
+            _notifyIcon.ContextMenuStrip = menu;
+            _notifyIcon.MouseClick += delegate(object s, Forms.MouseEventArgs e)
+            {
+                if (e.Button == Forms.MouseButtons.Left)
+                {
+                    TogglePopupFromStrip();
+                }
+            };
+        }
+
+        private void TogglePopupFromStrip()
+        {
+            if (_popupWindow.IsVisible)
+            {
+                _popupWindow.Hide();
+                return;
+            }
+            if (_popupWindow.RecentlyHidden())
+            {
+                return;
+            }
+            SyncAllViews();
+            if (_settings.ShowTaskbarStrip && _stripWindow.IsVisible)
+            {
+                _popupWindow.ShowAboveAnchor(_stripWindow.GetAnchorRectDip());
+            }
+            else
+            {
+                ShowPopupNearTray();
+            }
+        }
+
+        private void ShowPopupNearTray()
+        {
+            SyncAllViews();
+            Rect anchor = (_settings.ShowTaskbarStrip && _stripWindow.IsVisible)
+                ? _stripWindow.GetAnchorRectDip()
+                : Win32Helper.GetTaskbarDockRect(_popupWindow, 356, 48, _settings.CustomLeftDip);
+            _popupWindow.ShowAboveAnchor(anchor);
+        }
+
+        private void OnStripPositionChanged(double newLeftDip)
+        {
+            _settings.CustomLeftDip = newLeftDip;
+            CacheStore.SaveSettings(_settings);
+        }
+
+        private void OnResetPosition()
+        {
+            _settings.CustomLeftDip = -1.0;
+            CacheStore.SaveSettings(_settings);
+            _stripWindow.UpdateData(_snapshot, _settings);
+            _stripWindow.Reposition();
+        }
+
+        private void SetTaskbarStripVisible(bool visible)
+        {
+            _settings.ShowTaskbarStrip = visible;
+            CacheStore.SaveSettings(_settings);
+            if (_miStripToggle != null) _miStripToggle.Checked = visible;
+
+            if (visible)
+            {
+                _stripWindow.Show();
+                _stripWindow.Reposition();
+            }
+            else
+            {
+                _stripWindow.Hide();
+            }
+        }
+
+        private void OnToggleMode()
+        {
+            _settings.ShowRemaining = !_settings.ShowRemaining;
+            CacheStore.SaveSettings(_settings);
+            SyncAllViews();
+        }
+
+        private void OnToggleAutoStart()
+        {
+            bool next = !AutoStartHelper.IsEnabled();
+            string exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            AutoStartHelper.SetEnabled(next, exePath);
+            SyncAllViews();
+        }
+
+        private void SyncAllViews()
+        {
+            bool autoStart = AutoStartHelper.IsEnabled();
+            _popupWindow.UpdateData(_snapshot, _settings, _isRefreshing, autoStart);
+            _stripWindow.UpdateData(_snapshot, _settings);
+
+            if (_miModeToggle != null)
+            {
+                _miModeToggle.Text = _settings.ShowRemaining ? "当前显示: 剩余（点击切已用）" : "当前显示: 已用（点击切剩余）";
+            }
+            if (_miAutoStartToggle != null)
+            {
+                _miAutoStartToggle.Checked = autoStart;
+            }
+            if (_miStripToggle != null)
+            {
+                _miStripToggle.Checked = _settings.ShowTaskbarStrip;
+            }
+            if (_notifyIcon != null)
+            {
+                string tip = BuildTrayTooltip();
+                if (tip.Length > 63) tip = tip.Substring(0, 63);
+                _notifyIcon.Text = tip;
+            }
+        }
+
+        private string BuildTrayTooltip()
+        {
+            return string.Format("Codex {0} | AGY {1} | Claude {2}",
+                NeckText(_snapshot.Codex), NeckText(_snapshot.Antigravity), NeckText(_snapshot.Claude));
+        }
+
+        // bottleneck value, e.g. "13%周"
+        private string NeckText(ProviderQuota p)
+        {
+            QuotaWindow neck = p.HasData ? p.GetBottleneck() : null;
+            if (neck == null) return "--";
+            string v = string.Format("{0:0}%", Math.Round(neck.GetDisplayPercent(_settings.ShowRemaining)));
+            return p.SecondaryWindow != null ? v + neck.ShortLabel : v;
+        }
+
+        private void TriggerRefreshAsync()
+        {
+            if (_isRefreshing) return;
+            _isRefreshing = true;
+            SyncAllViews();
+
+            QuotaSnapshot baseSnap = _snapshot;
+            string agyPath = _settings.AgyPath;
+            string codexHome = _settings.CodexHome;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                QuotaSnapshot fresh = RefreshAll(baseSnap, agyPath, codexHome);
+                _app.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _snapshot = fresh;
+                    _isRefreshing = false;
+                    CacheStore.SaveCache(_snapshot);
+                    SyncAllViews();
+                }));
+            });
+        }
+
+        public static QuotaSnapshot RefreshAll(QuotaSnapshot previous, string agyPath, string codexHome)
+        {
+            QuotaSnapshot next = new QuotaSnapshot();
+            next.Codex = CodexProvider.Fetch(previous != null ? previous.Codex : null, codexHome);
+
+            ProviderQuota gem;
+            ProviderQuota claude;
+            AntigravityProvider.FetchBoth(
+                agyPath,
+                previous != null ? previous.Antigravity : null,
+                previous != null ? previous.Claude : null,
+                out gem,
+                out claude);
+
+            next.Antigravity = gem;
+            next.Claude = claude;
+            next.LastUpdatedUnix = TimeFormatter.NowUnix();
+            return next;
+        }
+
+        private void ShutdownApp()
+        {
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            if (_stripWindow != null) _stripWindow.Shutdown();
+            if (_refreshTimer != null) _refreshTimer.Stop();
+            if (_uiTickTimer != null) _uiTickTimer.Stop();
+            if (_notifyIcon != null)
+            {
+                _notifyIcon.Visible = false;
+                _notifyIcon.Dispose();
+            }
+            _app.Shutdown();
+        }
+    }
+
+    public static class Program
+    {
+        private static Mutex _singleInstanceMutex;
+
+        private static void Trace(string dir, string msg)
+        {
+            try { File.AppendAllText(Path.Combine(dir, "preview_trace.txt"), DateTime.Now.ToString("HH:mm:ss.fff") + " " + msg + "\r\n"); } catch { }
+        }
+
+        // Renders the popup and taskbar strip offscreen to PNG for visual checking or README showcase.
+        private static int RenderPreview(string dir, bool useDemoData)
+        {
+            Directory.CreateDirectory(dir);
+            Application app = new Application();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            AppSettings s = useDemoData ? new AppSettings() : CacheStore.LoadSettings();
+            QuotaSnapshot snap = useDemoData ? BuildDemoSnapshot() : CacheStore.LoadCache();
+            if (!useDemoData && !snap.Codex.HasData && !snap.Antigravity.HasData)
+            {
+                snap = QuotaAppController.RefreshAll(snap, s.AgyPath, s.CodexHome);
+            }
+
+            PopupWindow pw = new PopupWindow();
+            pw.PreviewMode = true;
+            pw.UpdateData(snap, s, false, useDemoData ? true : AutoStartHelper.IsEnabled());
+            pw.Left = -10000;
+            pw.Top = -10000;
+            pw.Show();
+            pw.UpdateLayout();
+            Color popupBg = useDemoData ? Color.FromArgb(0, 0, 0, 0) : ThemePalette.ForApps().SolidBackground;
+            SaveElementPng((FrameworkElement)pw.Content, popupBg, Path.Combine(dir, "popup.png"));
+            pw.Close();
+
+            ThemePalette tp = ThemePalette.ForTaskbar();
+            Color tbBg = tp.IsLight ? Color.FromRgb(236, 239, 245) : Color.FromRgb(28, 28, 28);
+            TaskbarStripWindow sw = new TaskbarStripWindow();
+            sw.PreviewMode = true;
+            sw.Left = -10000;
+            sw.Top = -10000;
+            sw.Show();
+            sw.UpdateData(snap, s);
+            sw.UpdateLayout();
+            SaveElementPng((FrameworkElement)sw.Content, tbBg, Path.Combine(dir, "strip.png"));
+            sw.SetHoverPreview(1);
+            sw.UpdateLayout();
+            SaveElementPng((FrameworkElement)sw.Content, tbBg, Path.Combine(dir, "strip_hover.png"));
+            sw.Shutdown();
+            sw.Close();
+
+            Console.WriteLine("Preview written to " + dir);
+            return 0;
+        }
+
+        private static QuotaSnapshot BuildDemoSnapshot()
+        {
+            long now = TimeFormatter.NowUnix();
+            QuotaSnapshot snap = new QuotaSnapshot();
+            snap.LastUpdatedUnix = now;
+
+            snap.Codex.PoolTag = "Pro";
+            snap.Codex.HasData = true;
+            snap.Codex.IsCached = false;
+            snap.Codex.FetchedAtUnix = now;
+            snap.Codex.PrimaryWindow = new QuotaWindow
+            {
+                Label = "7 天",
+                ShortLabel = "周",
+                WindowMinutes = 10080,
+                RemainingPercent = 72.0,
+                UsedPercent = 28.0,
+                ResetAtUnix = now + 4 * 86400 + 18 * 3600,
+                HasResetTime = true
+            };
+
+            snap.Antigravity.PoolTag = "Gemini 池";
+            snap.Antigravity.HasData = true;
+            snap.Antigravity.IsCached = false;
+            snap.Antigravity.FetchedAtUnix = now;
+            snap.Antigravity.PrimaryWindow = new QuotaWindow
+            {
+                Label = "5 小时",
+                ShortLabel = "5h",
+                WindowMinutes = 300,
+                RemainingPercent = 86.4,
+                UsedPercent = 13.6,
+                ResetAtUnix = now + 2 * 3600 + 35 * 60,
+                HasResetTime = true
+            };
+            snap.Antigravity.SecondaryWindow = new QuotaWindow
+            {
+                Label = "7 天",
+                ShortLabel = "周",
+                WindowMinutes = 10080,
+                RemainingPercent = 68.5,
+                UsedPercent = 31.5,
+                ResetAtUnix = now + 3 * 86400 + 14 * 3600,
+                HasResetTime = true
+            };
+
+            snap.Claude.PoolTag = "反重力池";
+            snap.Claude.HasData = true;
+            snap.Claude.IsCached = false;
+            snap.Claude.FetchedAtUnix = now;
+            snap.Claude.PrimaryWindow = new QuotaWindow
+            {
+                Label = "5 小时",
+                ShortLabel = "5h",
+                WindowMinutes = 300,
+                RemainingPercent = 74.2,
+                UsedPercent = 25.8,
+                ResetAtUnix = now + 1 * 3600 + 48 * 60,
+                HasResetTime = true
+            };
+            snap.Claude.SecondaryWindow = new QuotaWindow
+            {
+                Label = "7 天",
+                ShortLabel = "周",
+                WindowMinutes = 10080,
+                RemainingPercent = 6.8,
+                UsedPercent = 93.2,
+                ResetAtUnix = now + 2 * 86400 + 19 * 3600,
+                HasResetTime = true
+            };
+
+            return snap;
+        }
+
+        private static void SaveElementPng(FrameworkElement el, Color background, string path)
+        {
+            double w = Math.Max(1.0, el.ActualWidth);
+            double h = Math.Max(1.0, el.ActualHeight);
+            const double scale = 2.0;
+            RenderTargetBitmap rtb = new RenderTargetBitmap((int)Math.Ceiling(w * scale), (int)Math.Ceiling(h * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+            DrawingVisual dv = new DrawingVisual();
+            using (DrawingContext dc = dv.RenderOpen())
+            {
+                if (background.A > 0)
+                {
+                    dc.DrawRectangle(new SolidColorBrush(background), null, new Rect(0, 0, w, h));
+                }
+                dc.DrawRectangle(new VisualBrush(el), null, new Rect(0, 0, w, h));
+            }
+            rtb.Render(dv);
+            PngBitmapEncoder enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (FileStream fs = File.Create(path))
+            {
+                enc.Save(fs);
+            }
+        }
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            if (args != null && args.Length > 0 && args[0] == "--dump-data")
+            {
+                AppSettings settings = CacheStore.LoadSettings();
+                QuotaSnapshot prev = CacheStore.LoadCache();
+                QuotaSnapshot snap = QuotaAppController.RefreshAll(prev, settings.AgyPath, settings.CodexHome);
+                CacheStore.SaveCache(snap);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                string json = ser.Serialize(snap);
+                string dumpPath = Path.Combine(CacheStore.DataDir, "last_dump.json");
+                File.WriteAllText(dumpPath, json, new UTF8Encoding(false));
+                Console.WriteLine(json);
+                return 0;
+            }
+
+            if (args != null && args.Length > 0 && (args[0] == "--render-preview" || args[0] == "--render-demo"))
+            {
+                bool demo = args[0] == "--render-demo";
+                string dir = args.Length > 1 ? args[1] : Path.Combine(CacheStore.BaseDir, "docs", "assets");
+                try
+                {
+                    return RenderPreview(dir, demo);
+                }
+                catch (Exception ex)
+                {
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "preview_error.txt"), ex.ToString(), new UTF8Encoding(false));
+                    return 2;
+                }
+            }
+
+            bool createdNew;
+            _singleInstanceMutex = new Mutex(true, @"Local\AIQuotaBar_SingleInstance", out createdNew);
+            if (!createdNew)
+            {
+                return 0;
+            }
+
+            try
+            {
+                Application app = new Application();
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                QuotaAppController controller = new QuotaAppController(app);
+                controller.Start();
+                return app.Run();
+            }
+            finally
+            {
+                if (_singleInstanceMutex != null)
+                {
+                    try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+                    _singleInstanceMutex.Dispose();
+                }
+            }
+        }
+    }
+}

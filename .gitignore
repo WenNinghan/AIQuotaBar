@@ -1,0 +1,10 @@
+# Build outputs & temp
+AIQuotaBar.exe
+.tmp/
+*.pdb
+*.log
+
+# Local user data & cache (contains personal quota & machine paths)
+data/
+docs/assets/preview_error.txt
+docs/assets/preview_trace.txt
