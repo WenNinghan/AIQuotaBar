@@ -215,7 +215,7 @@ namespace AIQuotaBar
             }
         }
 
-        private static List<string> GetCandidateSessionDirs(string configuredCodexHome)
+        internal static List<string> GetCandidateSessionDirs(string configuredCodexHome)
         {
             List<string> homes = new List<string>();
             AddIfNotEmpty(homes, configuredCodexHome);

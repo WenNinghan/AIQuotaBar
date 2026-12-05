@@ -7,7 +7,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
-  <img src="https://img.shields.io/badge/Size-~77%20KB%20Single%20EXE-10B981?style=flat-square" alt="77KB Native EXE" />
+  <img src="https://img.shields.io/badge/Size-~96%20KB%20Single%20EXE-10B981?style=flat-square" alt="96KB Native EXE" />
   <img src="https://img.shields.io/badge/Runtime-.NET%204.x%20Built--in-7C3AED?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Privacy-100%25%20Local-F97316?style=flat-square" alt="100% Local" />
   <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />
@@ -36,28 +36,32 @@
 
 <table>
   <tr>
-    <td width="46%" align="center" valign="top">
+    <td width="50%" align="center" valign="top">
       <br />
-      <img src="docs/assets/popup.png" alt="AIQuotaBar Popover Panel" width="330" />
+      <img src="docs/assets/popup.png" alt="AIQuotaBar Quota Tab" width="350" />
       <br />
-      <sub><b>无边框圆角详情弹窗</b><br />双层同心环 · DIN 几何数字 · 低额度自动预警</sub>
+      <sub><b>「额度」视图</b><br />双层同心环 · DIN 几何数字 · 卡片底部一行速览周期 Token 与估算周额</sub>
     </td>
-    <td width="54%" valign="top">
+    <td width="50%" align="center" valign="top">
       <br />
-      <h4>1. 任务栏常态（无框直融）</h4>
+      <img src="docs/assets/popup_stats.png" alt="AIQuotaBar Stats Tab" width="350" />
+      <br />
+      <sub><b>「统计」视图（v1.1.0 新增）</b><br />本周期总 M Token · 缓存命中率 · 公开 API 折算美元 · 5h/周额度反推</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <h4>任务栏常态（无框直融）</h4>
       <img src="docs/assets/strip.png" alt="Taskbar Strip Normal" width="320" />
-      <p><sub>无白框、无割裂边框，像系统天气组件一样直接绘制在任务栏底色上，自动对齐天气按钮与开始菜单之间的空白区。</sub></p>
-      <br />
-      <h4>2. 鼠标悬停态（原生高亮 + 完整明细）</h4>
+      <p><sub>无白框、无割裂边框，直接绘制在任务栏底色上，自动对齐天气与开始菜单之间的空白区。</sub></p>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <h4>鼠标悬停态（原生高亮 + 完整明细）</h4>
       <img src="docs/assets/strip_hover.png" alt="Taskbar Strip Hover" width="320" />
-      <p><sub>移入呈现 Windows 11 原生柔和圆角高亮，悬停即可查看 5h / 7d 完整余量与瓶颈提示，点击展开详情面板。</sub></p>
-      <br />
-      <h4>3. 瓶颈优先防误判</h4>
-      <ul>
-        <li>默认展示 <b>周限额（7 天）</b>；若 5 小时窗口先见底，自动切换并轻标 <code>5h</code></li>
-        <li>第二行同步显示另一维度额度（如 <code>5h 74%</code>）或重置时刻</li>
-        <li>剩余 <b>≤ 25%</b> 变琥珀橙、<b>≤ 10%</b> 变警示红，并在卡片底部弹出恢复时间提示条</li>
-      </ul>
+      <p><sub>移入呈现 Windows 11 原生柔和圆角高亮，悬停即可查看 5h / 7d 余量与瓶颈提示，点击展开面板。</sub></p>
     </td>
   </tr>
 </table>
@@ -69,9 +73,10 @@
 | 特性 | 说明 |
 | :--- | :--- |
 | 🎯 **瓶颈优先显示** | 自动比较 5 小时窗口与 7 天周限额，始终以**更低（更早用尽）的真实可用额度**为主视觉，彻底避免高 5h 额度带来的误判 |
+| 📊 **周期 Token 统计 & 美元价值反推** | 增量解析本周期内全部本机对话日志，精准汇总总 M Token、新输入 / 缓存命中率 / 输出，并按公开 API 单价折算已用费用、反推 5 小时与每周等效美元天花板（支持在 `data/pricing.json` 自定义各模型单价） |
 | 🪟 **原生融入 Windows 11 任务栏** | 零外框直接绘制，自动读取浅色 / 深色任务栏主题，通过 UI Automation 自动避开天气按钮与开始菜单，全屏看视频/游戏时自动隐藏 |
 | 🎨 **精致现代排版** | 采用 `MiSans`（中文界面）+ `Bahnschrift`（DIN 风格几何数字 + 大小号错落 `%`），无任何老式 Win32 标题栏与关闭叉号 |
-| 🪶 **极致轻量，零运行依赖** | 纯 C# WPF 原生编译，单文件仅 **~77 KB**，直接利用 Windows 自带的 .NET Framework 4.x，无需安装 Electron / Node / Python 运行时 |
+| 🪶 **极致轻量，零运行依赖** | 纯 C# WPF 原生编译，单文件不到 **100 KB**，直接利用 Windows 自带的 .NET Framework 4.x，无需安装 Electron / Node / Python 运行时 |
 | 🔒 **100% 纯本地，零隐私风险** | **不抓取 Cookie、不破解内部端口、不上传任何数据到外部服务器**；仅读取本地 Codex 会话日志与调用官方 `agy usage --json` |
 | 🖱️ **自由拖动 & 便捷操作** | 任务栏条支持**按住左右拖动**微调位置并自动记忆；支持一键切换 `显示：剩余 / 已用`、手动刷新、开机自启与本地缓存兜底 |
 
@@ -158,6 +163,7 @@ AIQuotaBar/
     ├── Program.cs               # 入口、单实例互斥、托盘图标、定时刷新与预览渲染
     ├── Models.cs                # 数据模型、瓶颈判定（GetBottleneck）与本地缓存读写
     ├── Providers.cs             # Codex JSONL 解析器、Antigravity CLI 调用与时间格式化
+    ├── TokenLedger.cs           # 周期 Token 增量扫描、模型单价表 (pricing.json) 与美元上限反推
     ├── Theme.cs                 # 浅色/深色主题调色板、告警色阶与 MiSans/Bahnschrift 字体定义
     ├── Icons.cs                 # OpenAI / Antigravity / Claude 矢量与高清图标绘制
     ├── RingGauge.cs             # 单环/双层同心进度环与错落百分号排版控件

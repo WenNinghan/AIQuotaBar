@@ -288,6 +288,7 @@ namespace AIQuotaBar
             next.Antigravity = gem;
             next.Claude = claude;
             next.LastUpdatedUnix = TimeFormatter.NowUnix();
+            TokenLedgerService.EnrichSnapshot(next, codexHome);
             return next;
         }
 
@@ -338,6 +339,9 @@ namespace AIQuotaBar
             pw.UpdateLayout();
             Color popupBg = useDemoData ? Color.FromArgb(0, 0, 0, 0) : ThemePalette.ForApps().SolidBackground;
             SaveElementPng((FrameworkElement)pw.Content, popupBg, Path.Combine(dir, "popup.png"));
+            pw.SetActiveTab(1);
+            pw.UpdateLayout();
+            SaveElementPng((FrameworkElement)pw.Content, popupBg, Path.Combine(dir, "popup_stats.png"));
             pw.Close();
 
             ThemePalette tp = ThemePalette.ForTaskbar();
@@ -380,6 +384,9 @@ namespace AIQuotaBar
                 ResetAtUnix = now + 4 * 86400 + 18 * 3600,
                 HasResetTime = true
             };
+            snap.Codex.UsageStats = MakeDemoStats(
+                14200000L, 128500000L, 1650000L, 92.4, 28.0,
+                0L, 0L, 0L, 0.0, 0.0, false);
 
             snap.Antigravity.PoolTag = "Gemini 池";
             snap.Antigravity.HasData = true;
@@ -405,6 +412,9 @@ namespace AIQuotaBar
                 ResetAtUnix = now + 3 * 86400 + 14 * 3600,
                 HasResetTime = true
             };
+            snap.Antigravity.UsageStats = MakeDemoStats(
+                48200000L, 462000000L, 3850000L, 128.6, 31.5,
+                6100000L, 58400000L, 480000L, 15.8, 13.6, true);
 
             snap.Claude.PoolTag = "反重力池";
             snap.Claude.HasData = true;
@@ -430,8 +440,40 @@ namespace AIQuotaBar
                 ResetAtUnix = now + 2 * 86400 + 19 * 3600,
                 HasResetTime = true
             };
+            snap.Claude.UsageStats = MakeDemoStats(
+                4200000L, 38600000L, 620000L, 55.8, 93.2,
+                920000L, 8400000L, 135000L, 12.2, 25.8, true);
 
             return snap;
+        }
+
+        private static ProviderUsageStats MakeDemoStats(
+            long w7In, long w7Ca, long w7Out, double w7Cost, double w7Used,
+            long w5In, long w5Ca, long w5Out, double w5Cost, double w5Used,
+            bool has5h)
+        {
+            ProviderUsageStats st = new ProviderUsageStats();
+            st.Weekly = new WindowUsageStats
+            {
+                UncachedInputTokens = w7In,
+                CacheReadTokens = w7Ca,
+                OutputTokens = w7Out,
+                EquivalentCostUsd = w7Cost
+            };
+            st.Weekly.FinalizeEstimate(w7Used);
+            if (has5h)
+            {
+                st.FiveHour = new WindowUsageStats
+                {
+                    UncachedInputTokens = w5In,
+                    CacheReadTokens = w5Ca,
+                    OutputTokens = w5Out,
+                    EquivalentCostUsd = w5Cost
+                };
+                st.FiveHour.FinalizeEstimate(w5Used);
+            }
+            st.HasAny = true;
+            return st;
         }
 
         private static void SaveElementPng(FrameworkElement el, Color background, string path)

@@ -44,6 +44,7 @@ namespace AIQuotaBar
         public bool IsCached { get; set; }
         public bool HasData { get; set; }
         public string StatusMessage { get; set; }
+        public ProviderUsageStats UsageStats { get; set; }
 
         public ProviderQuota()
         {
@@ -107,6 +108,10 @@ namespace AIQuotaBar
                     ResetAtUnix = SecondaryWindow.ResetAtUnix,
                     HasResetTime = SecondaryWindow.HasResetTime
                 };
+            }
+            if (UsageStats != null)
+            {
+                copy.UsageStats = UsageStats.Clone();
             }
             return copy;
         }
