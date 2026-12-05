@@ -35,6 +35,7 @@ namespace AIQuotaBar
         private bool _lastRefreshing;
         private bool _autoStartOn;
         private int _activeTab; // 0 = 额度, 1 = 统计
+        private bool _statsGroupByModel; // false = 按来源, true = 按模型家族
         private DateTime _lastHiddenUtc;
 
         public bool PreviewMode;
@@ -206,6 +207,15 @@ namespace AIQuotaBar
             }
         }
 
+        public void SetStatsGroupByModel(bool byModel)
+        {
+            _statsGroupByModel = byModel;
+            if (_lastSnapshot != null && _lastSettings != null)
+            {
+                UpdateData(_lastSnapshot, _lastSettings, _lastRefreshing, _autoStartOn);
+            }
+        }
+
         public bool RecentlyHidden()
         {
             return (DateTime.UtcNow - _lastHiddenUtc).TotalMilliseconds < 250;
@@ -334,10 +344,33 @@ namespace AIQuotaBar
                 {
                     _cardsPanel.Children.Add(BuildRoiSparklineCard(snapshot.Analytics));
                 }
-                for (int i = 0; i < list.Count; i++)
+
+                // Sub-view toggle: 按来源 vs 按模型家族汇总
+                _cardsPanel.Children.Add(BuildStatsSubViewBar());
+
+                if (!_statsGroupByModel)
                 {
-                    _cardsPanel.Children.Add(BuildStatsCard(list[i], false));
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        _cardsPanel.Children.Add(BuildStatsCard(list[i], false));
+                    }
+                    if (snapshot.Analytics != null && snapshot.Analytics.ClaudeCodeChannel != null)
+                    {
+                        _cardsPanel.Children.Add(BuildExtraChannelCard(snapshot.Analytics.ClaudeCodeChannel, "claude"));
+                    }
+                    if (snapshot.Analytics != null && snapshot.Analytics.ExtraToolsChannel != null)
+                    {
+                        _cardsPanel.Children.Add(BuildExtraChannelCard(snapshot.Analytics.ExtraToolsChannel, "antigravity"));
+                    }
                 }
+                else if (snapshot.Analytics != null && snapshot.Analytics.Families != null)
+                {
+                    for (int i = 0; i < snapshot.Analytics.Families.Count; i++)
+                    {
+                        _cardsPanel.Children.Add(BuildModelFamilyCard(snapshot.Analytics.Families[i]));
+                    }
+                }
+
                 if (snapshot.Analytics != null && snapshot.Analytics.TopBurners7d != null && snapshot.Analytics.TopBurners7d.Count > 0)
                 {
                     _cardsPanel.Children.Add(BuildTopBurnersCard(snapshot.Analytics.TopBurners7d));
@@ -713,7 +746,7 @@ namespace AIQuotaBar
 
             // Header row
             Grid hdr = new Grid();
-            TextBlock title = MakeText("近 30 天回本 & 7 日趋势", UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
+            TextBlock title = MakeText("近 30 天全平台总账 & 7 日趋势", UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
             title.HorizontalAlignment = HorizontalAlignment.Left;
             title.VerticalAlignment = VerticalAlignment.Center;
             hdr.Children.Add(title);
@@ -754,9 +787,318 @@ namespace AIQuotaBar
 
             // 7-day smooth vector sparkline
             Color sparkAccent = Color.FromRgb(124, 58, 237);
-            SparklineView spark = new SparklineView(ga.Daily7d, sparkAccent, _pal, 48.0);
+            SparklineView spark = new SparklineView(ga.Daily7d, sparkAccent, _pal, 46.0);
             stack.Children.Add(spark);
 
+            // Segmented channel mix bar + legend (CC-Switch style overview)
+            if (ga.Channels != null && ga.Channels.Count > 0)
+            {
+                UIElement mix = BuildChannelMixSection(ga.Channels);
+                if (mix != null) stack.Children.Add(mix);
+            }
+
+            card.Child = stack;
+            return card;
+        }
+
+        private UIElement BuildChannelMixSection(List<ChannelBreakdown> channels)
+        {
+            double totalCost = 0.0;
+            for (int i = 0; i < channels.Count; i++) totalCost += channels[i].CostUsd30d;
+            if (totalCost <= 0.001) return null;
+
+            StackPanel wrap = new StackPanel();
+            wrap.Margin = new Thickness(0, 9, 0, 0);
+
+            Grid bar = new Grid();
+            bar.Height = 6;
+            for (int i = 0; i < channels.Count; i++)
+            {
+                double frac = channels[i].CostUsd30d / totalCost;
+                if (frac < 0.015) continue;
+                ColumnDefinition cd = new ColumnDefinition();
+                cd.Width = new GridLength(frac, GridUnitType.Star);
+                bar.ColumnDefinitions.Add(cd);
+
+                Border seg = new Border();
+                seg.CornerRadius = new CornerRadius(3);
+                seg.Margin = new Thickness(bar.Children.Count == 0 ? 0 : 2, 0, 0, 0);
+                seg.Background = ThemePalette.B((Color)ColorConverter.ConvertFromString(channels[i].AccentHex));
+                seg.ToolTip = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0}：{1} ({2:0.#}%) · {3} tokens",
+                    channels[i].DisplayName,
+                    TokenFormatter.FormatUsd(channels[i].CostUsd30d),
+                    frac * 100.0,
+                    TokenFormatter.FormatTokens(channels[i].Tokens30d));
+                Grid.SetColumn(seg, bar.ColumnDefinitions.Count - 1);
+                bar.Children.Add(seg);
+            }
+            wrap.Children.Add(bar);
+
+            WrapPanel legend = new WrapPanel();
+            legend.Margin = new Thickness(0, 6, 0, 0);
+            Color legFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+            for (int i = 0; i < Math.Min(4, channels.Count); i++)
+            {
+                double pct = (channels[i].CostUsd30d / totalCost) * 100.0;
+                StackPanel item = new StackPanel();
+                item.Orientation = Orientation.Horizontal;
+                item.Margin = new Thickness(0, 0, 10, 0);
+
+                Ellipse dot = new Ellipse();
+                dot.Width = 6;
+                dot.Height = 6;
+                dot.Fill = ThemePalette.B((Color)ColorConverter.ConvertFromString(channels[i].AccentHex));
+                dot.Margin = new Thickness(0, 0, 4, 0);
+                dot.VerticalAlignment = VerticalAlignment.Center;
+                item.Children.Add(dot);
+
+                string shortLbl = channels[i].DisplayName;
+                if (shortLbl == "Claude (反重力)") shortLbl = "Claude池";
+                TextBlock tb = MakeText(
+                    string.Format(CultureInfo.InvariantCulture, "{0} {1:0.#}%", shortLbl, pct),
+                    UiFonts.Main, 9.8, FontWeights.Normal, legFg);
+                item.Children.Add(tb);
+                legend.Children.Add(item);
+            }
+            wrap.Children.Add(legend);
+            return wrap;
+        }
+
+        private Grid BuildStatsSubViewBar()
+        {
+            Grid g = new Grid();
+            g.Margin = new Thickness(4, 1, 2, 7);
+
+            Color mutedFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+            TextBlock lbl = MakeText(_statsGroupByModel ? "按模型家族合并（跨渠道汇总）" : "按订阅与工具来源拆分", UiFonts.Main, 10.6, FontWeights.Medium, mutedFg);
+            lbl.HorizontalAlignment = HorizontalAlignment.Left;
+            lbl.VerticalAlignment = VerticalAlignment.Center;
+            g.Children.Add(lbl);
+
+            Border track = new Border();
+            track.CornerRadius = new CornerRadius(8);
+            track.Padding = new Thickness(2);
+            track.HorizontalAlignment = HorizontalAlignment.Right;
+            track.Background = ThemePalette.B(_pal.IsLight ? Color.FromRgb(229, 234, 244) : Color.FromRgb(36, 41, 54));
+
+            StackPanel row = new StackPanel();
+            row.Orientation = Orientation.Horizontal;
+            row.Children.Add(CreateSubModeBtn("按来源", !_statsGroupByModel, delegate { SetStatsGroupByModel(false); }));
+            row.Children.Add(CreateSubModeBtn("按模型", _statsGroupByModel, delegate { SetStatsGroupByModel(true); }));
+            track.Child = row;
+            g.Children.Add(track);
+            return g;
+        }
+
+        private Button CreateSubModeBtn(string text, bool active, Action onClick)
+        {
+            Button b = new Button();
+            b.Content = text;
+            b.FontFamily = UiFonts.Main;
+            b.FontSize = 10.2;
+            b.Padding = new Thickness(8, 2, 8, 2.5);
+            b.Cursor = Cursors.Hand;
+            b.BorderThickness = new Thickness(0);
+            b.FocusVisualStyle = null;
+            b.Background = active
+                ? ThemePalette.B(_pal.IsLight ? Colors.White : Color.FromRgb(56, 63, 82))
+                : Brushes.Transparent;
+            b.Foreground = ThemePalette.B(active
+                ? (_pal.IsLight ? Color.FromRgb(15, 23, 42) : Colors.White)
+                : (_pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184)));
+            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+
+            ControlTemplate tpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+            bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
+            FrameworkElementFactory cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+            b.Template = tpl;
+            b.Click += delegate(object s, RoutedEventArgs e) { onClick(); };
+            return b;
+        }
+
+        private Border BuildExtraChannelCard(ChannelBreakdown ch, string iconId)
+        {
+            Color accent = (Color)ColorConverter.ConvertFromString(ch.AccentHex);
+            Border card = CreateCardShell(false);
+            StackPanel stack = new StackPanel();
+
+            // Header
+            Grid hdr = new Grid();
+            ColumnDefinition h0 = new ColumnDefinition(); h0.Width = GridLength.Auto;
+            ColumnDefinition h1 = new ColumnDefinition(); h1.Width = new GridLength(1, GridUnitType.Star);
+            ColumnDefinition h2 = new ColumnDefinition(); h2.Width = GridLength.Auto;
+            hdr.ColumnDefinitions.Add(h0); hdr.ColumnDefinitions.Add(h1); hdr.ColumnDefinitions.Add(h2);
+
+            FrameworkElement logo = Icons.CreateProviderLogo(iconId, 17, _pal.IsLight);
+            logo.Margin = new Thickness(0, 0, 8, 0);
+            logo.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(logo, 0);
+            hdr.Children.Add(logo);
+
+            StackPanel titleWrap = new StackPanel();
+            titleWrap.Orientation = Orientation.Horizontal;
+            titleWrap.VerticalAlignment = VerticalAlignment.Center;
+            titleWrap.Children.Add(MakeText(ch.DisplayName, UiFonts.Display, 13.8, FontWeights.SemiBold,
+                _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249)));
+            if (!string.IsNullOrEmpty(ch.Subtitle))
+            {
+                TextBlock sub = MakeText(" · " + ch.Subtitle, UiFonts.Main, 10.6, FontWeights.Normal,
+                    _pal.IsLight ? Color.FromRgb(120, 132, 152) : Color.FromRgb(148, 163, 184));
+                sub.VerticalAlignment = VerticalAlignment.Center;
+                titleWrap.Children.Add(sub);
+            }
+            Grid.SetColumn(titleWrap, 1);
+            hdr.Children.Add(titleWrap);
+
+            Border pill = CreatePillTag(
+                TokenFormatter.FormatTokens(ch.Tokens30d) + " /30d",
+                _pal.IsLight ? Color.FromArgb(22, accent.R, accent.G, accent.B) : Color.FromArgb(40, accent.R, accent.G, accent.B),
+                accent, true);
+            Grid.SetColumn(pill, 2);
+            hdr.Children.Add(pill);
+            stack.Children.Add(hdr);
+
+            // 2 tiles: 7d cost + 30d total
+            Grid tiles = new Grid();
+            tiles.Margin = new Thickness(0, 10, 0, 0);
+            ColumnDefinition c0 = new ColumnDefinition(); c0.Width = new GridLength(1.06, GridUnitType.Star);
+            ColumnDefinition c1 = new ColumnDefinition(); c1.Width = new GridLength(8);
+            ColumnDefinition c2 = new ColumnDefinition(); c2.Width = new GridLength(0.94, GridUnitType.Star);
+            tiles.ColumnDefinitions.Add(c0); tiles.ColumnDefinitions.Add(c1); tiles.ColumnDefinitions.Add(c2);
+
+            Color tileBg = _pal.IsLight ? Color.FromRgb(246, 248, 252) : Color.FromRgb(43, 48, 64);
+            Color tileBorder = _pal.IsLight ? Color.FromRgb(234, 238, 246) : Color.FromRgb(56, 62, 80);
+            Color titleFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+            Color heroFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
+            Color subFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(156, 163, 175);
+
+            Border t1 = CreateStatTile(tileBg, tileBorder);
+            StackPanel s1 = new StackPanel();
+            s1.Children.Add(MakeText("近 7 天等效费用", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            TextBlock b1 = MakeText(ch.Tokens7d > 0 ? TokenFormatter.FormatUsd(ch.CostUsd7d) : "$0", UiFonts.Numeric, 18.0, FontWeights.SemiBold, heroFg);
+            b1.Margin = new Thickness(0, 2, 0, 3);
+            s1.Children.Add(b1);
+            if (ch.Tokens7d > 0)
+            {
+                s1.Children.Add(MakeText(
+                    string.Format("共 {0} · 缓存命中 {1:0}%", TokenFormatter.FormatTokens(ch.Tokens7d), Math.Round(ch.GetCacheHitPercent7d())),
+                    UiFonts.Main, 9.9, FontWeights.Normal, subFg));
+            }
+            else
+            {
+                s1.Children.Add(MakeText("近 7 天暂无调用", UiFonts.Main, 9.9, FontWeights.Normal, subFg));
+            }
+            t1.Child = s1;
+            Grid.SetColumn(t1, 0);
+            tiles.Children.Add(t1);
+
+            Border t2 = CreateStatTile(tileBg, tileBorder);
+            StackPanel s2 = new StackPanel();
+            s2.Children.Add(MakeText("近 30 天累计", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            TextBlock b2 = MakeText(TokenFormatter.FormatUsd(ch.CostUsd30d), UiFonts.Numeric, 18.0, FontWeights.SemiBold, accent);
+            b2.Margin = new Thickness(0, 2, 0, 3);
+            s2.Children.Add(b2);
+            TextBlock reqTb = MakeText(
+                string.Format("{0} 次请求 · 独立计费", ch.TurnCount30d),
+                UiFonts.Main, 9.8, FontWeights.Normal, subFg);
+            reqTb.TextWrapping = TextWrapping.Wrap;
+            s2.Children.Add(reqTb);
+            t2.Child = s2;
+            Grid.SetColumn(t2, 2);
+            tiles.Children.Add(t2);
+
+            stack.Children.Add(tiles);
+            card.Child = stack;
+            return card;
+        }
+
+        private Border BuildModelFamilyCard(ModelFamilySummary fam)
+        {
+            Color accent = (Color)ColorConverter.ConvertFromString(fam.AccentHex);
+            Border card = CreateCardShell(false);
+            StackPanel stack = new StackPanel();
+
+            Grid hdr = new Grid();
+            ColumnDefinition h0 = new ColumnDefinition(); h0.Width = GridLength.Auto;
+            ColumnDefinition h1 = new ColumnDefinition(); h1.Width = new GridLength(1, GridUnitType.Star);
+            ColumnDefinition h2 = new ColumnDefinition(); h2.Width = GridLength.Auto;
+            hdr.ColumnDefinitions.Add(h0); hdr.ColumnDefinitions.Add(h1); hdr.ColumnDefinitions.Add(h2);
+
+            FrameworkElement logo = Icons.CreateProviderLogo(fam.IconId, 17, _pal.IsLight);
+            logo.Margin = new Thickness(0, 0, 8, 0);
+            logo.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(logo, 0);
+            hdr.Children.Add(logo);
+
+            StackPanel nameCol = new StackPanel();
+            nameCol.VerticalAlignment = VerticalAlignment.Center;
+            nameCol.Children.Add(MakeText(fam.DisplayName, UiFonts.Display, 13.8, FontWeights.SemiBold,
+                _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249)));
+            if (!string.IsNullOrEmpty(fam.SourcesLabel))
+            {
+                nameCol.Children.Add(MakeText("来源：" + fam.SourcesLabel, UiFonts.Main, 9.8, FontWeights.Normal,
+                    _pal.IsLight ? Color.FromRgb(120, 132, 152) : Color.FromRgb(148, 163, 184)));
+            }
+            Grid.SetColumn(nameCol, 1);
+            hdr.Children.Add(nameCol);
+
+            Border pill = CreatePillTag(
+                TokenFormatter.FormatTokens(fam.Tokens30d) + " /30d",
+                _pal.IsLight ? Color.FromArgb(22, accent.R, accent.G, accent.B) : Color.FromArgb(40, accent.R, accent.G, accent.B),
+                accent, true);
+            Grid.SetColumn(pill, 2);
+            hdr.Children.Add(pill);
+            stack.Children.Add(hdr);
+
+            Grid tiles = new Grid();
+            tiles.Margin = new Thickness(0, 10, 0, 0);
+            ColumnDefinition c0 = new ColumnDefinition(); c0.Width = new GridLength(1.06, GridUnitType.Star);
+            ColumnDefinition c1 = new ColumnDefinition(); c1.Width = new GridLength(8);
+            ColumnDefinition c2 = new ColumnDefinition(); c2.Width = new GridLength(0.94, GridUnitType.Star);
+            tiles.ColumnDefinitions.Add(c0); tiles.ColumnDefinitions.Add(c1); tiles.ColumnDefinitions.Add(c2);
+
+            Color tileBg = _pal.IsLight ? Color.FromRgb(246, 248, 252) : Color.FromRgb(43, 48, 64);
+            Color tileBorder = _pal.IsLight ? Color.FromRgb(234, 238, 246) : Color.FromRgb(56, 62, 80);
+            Color titleFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+            Color heroFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
+            Color subFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(156, 163, 175);
+
+            Border t1 = CreateStatTile(tileBg, tileBorder);
+            StackPanel s1 = new StackPanel();
+            s1.Children.Add(MakeText("近 7 天合并费用", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            TextBlock b1 = MakeText(TokenFormatter.FormatUsd(fam.CostUsd7d), UiFonts.Numeric, 18.5, FontWeights.SemiBold, heroFg);
+            b1.Margin = new Thickness(0, 2, 0, 3);
+            s1.Children.Add(b1);
+            s1.Children.Add(MakeText(
+                string.Format("{0} · 缓存 {1:0}%", TokenFormatter.FormatTokens(fam.Tokens7d), Math.Round(fam.GetCacheHitPercent7d())),
+                UiFonts.Main, 9.9, FontWeights.Normal, subFg));
+            t1.Child = s1;
+            Grid.SetColumn(t1, 0);
+            tiles.Children.Add(t1);
+
+            Border t2 = CreateStatTile(tileBg, tileBorder);
+            StackPanel s2 = new StackPanel();
+            s2.Children.Add(MakeText("近 30 天合并价值", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            TextBlock b2 = MakeText(TokenFormatter.FormatUsd(fam.CostUsd30d), UiFonts.Numeric, 18.5, FontWeights.SemiBold, accent);
+            b2.Margin = new Thickness(0, 2, 0, 3);
+            s2.Children.Add(b2);
+            s2.Children.Add(MakeText(
+                string.Format("累计 {0} tokens", TokenFormatter.FormatTokens(fam.Tokens30d)),
+                UiFonts.Main, 9.9, FontWeights.Normal, subFg));
+            t2.Child = s2;
+            Grid.SetColumn(t2, 2);
+            tiles.Children.Add(t2);
+
+            stack.Children.Add(tiles);
             card.Child = stack;
             return card;
         }

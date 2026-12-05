@@ -194,6 +194,70 @@ namespace AIQuotaBar
         }
     }
 
+    public class ChannelBreakdown
+    {
+        public string Id { get; set; }
+        public string DisplayName { get; set; }
+        public string Subtitle { get; set; }
+        public string AccentHex { get; set; }
+        public long Tokens30d { get; set; }
+        public double CostUsd30d { get; set; }
+        public long Tokens7d { get; set; }
+        public double CostUsd7d { get; set; }
+        public long Uncached7d { get; set; }
+        public long CacheRead7d { get; set; }
+        public long CacheWrite7d { get; set; }
+        public long Output7d { get; set; }
+        public int TurnCount30d { get; set; }
+
+        public ChannelBreakdown()
+        {
+            Id = "";
+            DisplayName = "";
+            Subtitle = "";
+            AccentHex = "#64748B";
+        }
+
+        public double GetCacheHitPercent7d()
+        {
+            long totalIn = Uncached7d + CacheRead7d + CacheWrite7d;
+            if (totalIn <= 0) return 0.0;
+            return (CacheRead7d * 100.0) / totalIn;
+        }
+    }
+
+    public class ModelFamilySummary
+    {
+        public string FamilyId { get; set; }
+        public string DisplayName { get; set; }
+        public string SourcesLabel { get; set; }
+        public string IconId { get; set; }
+        public string AccentHex { get; set; }
+        public long Tokens7d { get; set; }
+        public double CostUsd7d { get; set; }
+        public long Tokens30d { get; set; }
+        public double CostUsd30d { get; set; }
+        public long Uncached7d { get; set; }
+        public long CacheRead7d { get; set; }
+        public long Output7d { get; set; }
+
+        public ModelFamilySummary()
+        {
+            FamilyId = "";
+            DisplayName = "";
+            SourcesLabel = "";
+            IconId = "antigravity";
+            AccentHex = "#64748B";
+        }
+
+        public double GetCacheHitPercent7d()
+        {
+            long totalIn = Uncached7d + CacheRead7d;
+            if (totalIn <= 0) return 0.0;
+            return (CacheRead7d * 100.0) / totalIn;
+        }
+    }
+
     public class GlobalAnalytics
     {
         public long Rolling30dTokens { get; set; }
@@ -202,11 +266,17 @@ namespace AIQuotaBar
         public double RoiMultiplier { get; set; }
         public List<DailySpendPoint> Daily7d { get; set; }
         public List<SessionBurner> TopBurners7d { get; set; }
+        public List<ChannelBreakdown> Channels { get; set; }
+        public List<ModelFamilySummary> Families { get; set; }
+        public ChannelBreakdown ClaudeCodeChannel { get; set; }
+        public ChannelBreakdown ExtraToolsChannel { get; set; }
 
         public GlobalAnalytics()
         {
             Daily7d = new List<DailySpendPoint>();
             TopBurners7d = new List<SessionBurner>();
+            Channels = new List<ChannelBreakdown>();
+            Families = new List<ModelFamilySummary>();
         }
     }
 
@@ -325,6 +395,7 @@ namespace AIQuotaBar
             public string Model;
             public long UncachedIn;
             public long CacheRead;
+            public long CacheWrite;
             public long Output;
             public double ObservedUsedPct;
             public long ObservedResetUnix;
@@ -356,7 +427,13 @@ namespace AIQuotaBar
         private static readonly Regex RxOutTok = new Regex("\"output_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
         private static readonly Regex RxUuid = new Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", RegexOptions.Compiled);
 
-        public static void EnrichSnapshot(QuotaSnapshot snap, string configuredCodexHome)
+        private class FamilyAccumulator
+        {
+            public ModelFamilySummary Summary;
+            public HashSet<string> Sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        public static void EnrichSnapshot(QuotaSnapshot snap, string configuredCodexHome, string configuredClaudeDir)
         {
             if (snap == null) return;
             try
@@ -364,7 +441,6 @@ namespace AIQuotaBar
                 PricingConfig pricing = PricingConfig.LoadOrCreate();
                 long now = TimeFormatter.NowUnix();
 
-                // Prepare 7-day daily buckets (local calendar days, index 0 = 6 days ago, index 6 = today)
                 DateTime todayLocal = DateTime.Now.Date;
                 DateTime day0Local = todayLocal.AddDays(-6);
                 List<DailySpendPoint> daily7d = new List<DailySpendPoint>();
@@ -381,13 +457,21 @@ namespace AIQuotaBar
                 double monthCost = 0.0;
                 List<SessionBurner> allBurners = new List<SessionBurner>();
 
+                ChannelBreakdown chCodex = MakeChannel("codex", "Codex", "OpenAI 订阅", "#10A37F");
+                ChannelBreakdown chAgyGem = MakeChannel("antigravity", "Antigravity", "Gemini 池", "#7C3AED");
+                ChannelBreakdown chAgyClaude = MakeChannel("claude", "Claude (反重力)", "反重力池", "#D97757");
+                ChannelBreakdown chClaudeCode = MakeChannel("claude_code", "Claude Code", "自接 / API", "#EA580C");
+                ChannelBreakdown chExtra = MakeChannel("other", "其他工具", "CC-Switch 补齐", "#64748B");
+
+                Dictionary<string, FamilyAccumulator> families = InitFamilyMap();
+
                 // 1. Codex
                 if (snap.Codex != null && snap.Codex.HasData)
                 {
                     snap.Codex.UsageStats = ScanCodex(
                         configuredCodexHome, snap.Codex, pricing, now,
                         rolling30dStart, rolling7dStart, day0Local,
-                        daily7d, allBurners, ref monthTokens, ref monthCost);
+                        daily7d, allBurners, chCodex, families, ref monthTokens, ref monthCost);
                 }
 
                 // 2. Antigravity (Gemini + Claude pools)
@@ -396,12 +480,25 @@ namespace AIQuotaBar
                 ScanAntigravity(
                     snap.Antigravity, snap.Claude, pricing, now,
                     rolling30dStart, rolling7dStart, day0Local,
-                    daily7d, allBurners, ref monthTokens, ref monthCost,
+                    daily7d, allBurners, chAgyGem, chAgyClaude, families, ref monthTokens, ref monthCost,
                     out gemStats, out claudeStats);
                 if (snap.Antigravity != null) snap.Antigravity.UsageStats = gemStats;
                 if (snap.Claude != null) snap.Claude.UsageStats = claudeStats;
 
-                // Sort Top 3 Burners by EquivalentCostUsd descending
+                // 3. Native Claude Code (~/.claude/projects or CLAUDE_CONFIG_DIR)
+                ScanClaudeCode(
+                    configuredClaudeDir, pricing, now,
+                    rolling30dStart, rolling7dStart, day0Local,
+                    daily7d, allBurners, chClaudeCode, families, ref monthTokens, ref monthCost);
+
+                // 4. Read-only CC-Switch extra channels (de-duplicated against Codex / Antigravity / native Claude Code)
+                bool hasNativeClaudeCode = chClaudeCode.TurnCount30d > 0;
+                ScanCcSwitchExtras(
+                    rolling30dStart, rolling7dStart, now, day0Local,
+                    hasNativeClaudeCode, daily7d, chClaudeCode, chExtra, families,
+                    ref monthTokens, ref monthCost);
+
+                // Top 3 Burners across all native tools
                 allBurners.Sort(delegate(SessionBurner a, SessionBurner b)
                 {
                     return b.EquivalentCostUsd.CompareTo(a.EquivalentCostUsd);
@@ -412,6 +509,38 @@ namespace AIQuotaBar
                     top3.Add(allBurners[i]);
                 }
 
+                // Build ordered non-zero Channel list for the mix bar
+                List<ChannelBreakdown> channels = new List<ChannelBreakdown>();
+                ChannelBreakdown[] allCh = new ChannelBreakdown[] { chAgyGem, chCodex, chAgyClaude, chClaudeCode, chExtra };
+                for (int i = 0; i < allCh.Length; i++)
+                {
+                    if (allCh[i].Tokens30d > 0 || allCh[i].CostUsd30d > 0.001)
+                    {
+                        channels.Add(allCh[i]);
+                    }
+                }
+                channels.Sort(delegate(ChannelBreakdown a, ChannelBreakdown b)
+                {
+                    return b.CostUsd30d.CompareTo(a.CostUsd30d);
+                });
+
+                // Build ordered non-zero Model Families
+                List<ModelFamilySummary> famList = new List<ModelFamilySummary>();
+                foreach (KeyValuePair<string, FamilyAccumulator> kv in families)
+                {
+                    ModelFamilySummary fs = kv.Value.Summary;
+                    if (fs.Tokens30d > 0 || fs.CostUsd30d > 0.001)
+                    {
+                        List<string> srcs = new List<string>(kv.Value.Sources);
+                        fs.SourcesLabel = string.Join(" + ", srcs.ToArray());
+                        famList.Add(fs);
+                    }
+                }
+                famList.Sort(delegate(ModelFamilySummary a, ModelFamilySummary b)
+                {
+                    return b.CostUsd30d.CompareTo(a.CostUsd30d);
+                });
+
                 double planTotal = Math.Max(1.0, pricing.CodexMonthlyPlanUsd + pricing.AntigravityMonthlyPlanUsd);
                 GlobalAnalytics ga = new GlobalAnalytics();
                 ga.Rolling30dTokens = monthTokens;
@@ -420,10 +549,98 @@ namespace AIQuotaBar
                 ga.RoiMultiplier = monthCost / planTotal;
                 ga.Daily7d = daily7d;
                 ga.TopBurners7d = top3;
+                ga.Channels = channels;
+                ga.Families = famList;
+                ga.ClaudeCodeChannel = (chClaudeCode.Tokens30d > 0 || chClaudeCode.CostUsd30d > 0.001) ? chClaudeCode : null;
+                ga.ExtraToolsChannel = (chExtra.Tokens30d > 0 || chExtra.CostUsd30d > 0.001) ? chExtra : null;
                 snap.Analytics = ga;
             }
             catch
             {
+            }
+        }
+
+        private static ChannelBreakdown MakeChannel(string id, string name, string sub, string hex)
+        {
+            ChannelBreakdown c = new ChannelBreakdown();
+            c.Id = id;
+            c.DisplayName = name;
+            c.Subtitle = sub;
+            c.AccentHex = hex;
+            return c;
+        }
+
+        private static Dictionary<string, FamilyAccumulator> InitFamilyMap()
+        {
+            Dictionary<string, FamilyAccumulator> map = new Dictionary<string, FamilyAccumulator>(StringComparer.OrdinalIgnoreCase);
+            map["gemini"] = MakeFam("gemini", "Gemini 家族", "antigravity", "#7C3AED");
+            map["gpt"] = MakeFam("gpt", "GPT / Codex 家族", "codex", "#10A37F");
+            map["claude"] = MakeFam("claude", "Claude 家族", "claude", "#D97757");
+            map["other"] = MakeFam("other", "其他模型", "antigravity", "#64748B");
+            return map;
+        }
+
+        private static FamilyAccumulator MakeFam(string id, string name, string iconId, string hex)
+        {
+            FamilyAccumulator fa = new FamilyAccumulator();
+            fa.Summary = new ModelFamilySummary
+            {
+                FamilyId = id,
+                DisplayName = name,
+                IconId = iconId,
+                AccentHex = hex
+            };
+            return fa;
+        }
+
+        private static string ClassifyFamily(string modelName, string defaultFamily)
+        {
+            string m = string.IsNullOrEmpty(modelName) ? "" : modelName.ToLowerInvariant();
+            if (m.Contains("claude") || m.Contains("opus") || m.Contains("sonnet") || m.Contains("haiku")) return "claude";
+            if (m.Contains("gemini") || m.Contains("neon") || m.Contains("hydrogen") || m.Contains("carbon") || m.Contains("argon")) return "gemini";
+            if (m.Contains("gpt") || m.Contains("codex") || m.Contains("astra") || m.StartsWith("o1") || m.StartsWith("o3") || m.StartsWith("o4")) return "gpt";
+            if (!string.IsNullOrEmpty(defaultFamily)) return defaultFamily;
+            return "other";
+        }
+
+        private static void AddChannelAndFamily(
+            long unixSec, long rolling30dStart, long rolling7dStart,
+            long uncachedIn, long cacheRead, long cacheWrite, long output, double cost,
+            ChannelBreakdown ch, Dictionary<string, FamilyAccumulator> families,
+            string familyId, string sourceLabel)
+        {
+            long tot = uncachedIn + cacheRead + cacheWrite + output;
+            if (unixSec >= rolling30dStart)
+            {
+                ch.Tokens30d += tot;
+                ch.CostUsd30d += cost;
+                ch.TurnCount30d++;
+            }
+            if (unixSec >= rolling7dStart)
+            {
+                ch.Tokens7d += tot;
+                ch.CostUsd7d += cost;
+                ch.Uncached7d += uncachedIn;
+                ch.CacheRead7d += cacheRead;
+                ch.CacheWrite7d += cacheWrite;
+                ch.Output7d += output;
+            }
+
+            FamilyAccumulator fa;
+            if (!families.TryGetValue(familyId, out fa)) fa = families["other"];
+            if (unixSec >= rolling30dStart)
+            {
+                fa.Summary.Tokens30d += tot;
+                fa.Summary.CostUsd30d += cost;
+                if (!string.IsNullOrEmpty(sourceLabel)) fa.Sources.Add(sourceLabel);
+            }
+            if (unixSec >= rolling7dStart)
+            {
+                fa.Summary.Tokens7d += tot;
+                fa.Summary.CostUsd7d += cost;
+                fa.Summary.Uncached7d += uncachedIn + cacheWrite;
+                fa.Summary.CacheRead7d += cacheRead;
+                fa.Summary.Output7d += output;
             }
         }
 
@@ -513,6 +730,8 @@ namespace AIQuotaBar
             DateTime day0Local,
             List<DailySpendPoint> daily7d,
             List<SessionBurner> allBurners,
+            ChannelBreakdown chCodex,
+            Dictionary<string, FamilyAccumulator> families,
             ref long monthTokens,
             ref double monthCost)
         {
@@ -563,6 +782,7 @@ namespace AIQuotaBar
                     long tot = e.UncachedIn + e.CacheRead + e.Output;
 
                     RecordDailyAnd30d(e.UnixSec, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
+                    AddChannelAndFamily(e.UnixSec, rolling30dStart, rolling7dStart, e.UncachedIn, e.CacheRead, e.CacheWrite, e.Output, cost, chCodex, families, ClassifyFamily(e.Model, "gpt"), "Codex");
 
                     if (e.UnixSec >= cal21dStart && e.ObservedResetUnix > 0 && e.ObservedUsedPct >= 0.0)
                     {
@@ -704,6 +924,9 @@ namespace AIQuotaBar
             DateTime day0Local,
             List<DailySpendPoint> daily7d,
             List<SessionBurner> allBurners,
+            ChannelBreakdown chAgyGem,
+            ChannelBreakdown chAgyClaude,
+            Dictionary<string, FamilyAccumulator> families,
             ref long monthTokens,
             ref double monthCost,
             out ProviderUsageStats outGemini,
@@ -776,6 +999,13 @@ namespace AIQuotaBar
                         long tot = e.UncachedIn + e.CacheRead + e.Output;
 
                         RecordDailyAnd30d(e.UnixSec, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
+                        AddChannelAndFamily(
+                            e.UnixSec, rolling30dStart, rolling7dStart,
+                            e.UncachedIn, e.CacheRead, e.CacheWrite, e.Output, cost,
+                            isClaude ? chAgyClaude : chAgyGem,
+                            families,
+                            ClassifyFamily(e.Model, isClaude ? "claude" : "gemini"),
+                            isClaude ? "反重力池" : "反重力");
 
                         if (e.UnixSec >= rolling7dStart)
                         {
@@ -834,12 +1064,279 @@ namespace AIQuotaBar
             outClaude.HasAny = c7.TotalTokens > 0 || c5.TotalTokens > 0;
         }
 
+        private static void ScanClaudeCode(
+            string configuredClaudeDir,
+            PricingConfig pricing,
+            long nowUnix,
+            long rolling30dStart,
+            long rolling7dStart,
+            DateTime day0Local,
+            List<DailySpendPoint> daily7d,
+            List<SessionBurner> allBurners,
+            ChannelBreakdown chClaudeCode,
+            Dictionary<string, FamilyAccumulator> families,
+            ref long monthTokens,
+            ref double monthCost)
+        {
+            List<string> homes = new List<string>();
+            if (!string.IsNullOrEmpty(configuredClaudeDir)) homes.Add(configuredClaudeDir.Trim());
+            string envProc = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (!string.IsNullOrEmpty(envProc)) homes.Add(envProc.Trim());
+            string envUser = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR", EnvironmentVariableTarget.User);
+            if (!string.IsNullOrEmpty(envUser)) homes.Add(envUser.Trim());
+            homes.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(rolling30dStart - 3600L).ToUniversalTime();
+            List<FileInfo> files = new List<FileInfo>();
+
+            for (int i = 0; i < homes.Count; i++)
+            {
+                string proj = Path.Combine(homes[i], "projects");
+                if (Directory.Exists(proj) && seen.Add(proj))
+                {
+                    CollectRecentJsonl(proj, cutoffUtc, files);
+                }
+            }
+
+            for (int i = 0; i < files.Count; i++)
+            {
+                CachedFileData cfd = GetOrParseClaudeCodeFile(files[i]);
+                List<TurnEntry> turns = cfd.Turns;
+                long sess7dTokens = 0L;
+                double sess7dCost = 0.0;
+                long sessMaxCtx = 0L;
+                int sess7dTurns = 0;
+
+                for (int t = 0; t < turns.Count; t++)
+                {
+                    TurnEntry e = turns[t];
+                    if (e.UnixSec > nowUnix + 60) continue;
+                    ModelPriceRule rule = pricing.Match(e.Model, "claude");
+                    double cost = ComputeCost(e, rule);
+                    long tot = e.UncachedIn + e.CacheRead + e.CacheWrite + e.Output;
+
+                    RecordDailyAnd30d(e.UnixSec, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
+                    AddChannelAndFamily(
+                        e.UnixSec, rolling30dStart, rolling7dStart,
+                        e.UncachedIn, e.CacheRead, e.CacheWrite, e.Output, cost,
+                        chClaudeCode, families,
+                        ClassifyFamily(e.Model, "claude"),
+                        "Claude Code");
+
+                    if (e.UnixSec >= rolling7dStart)
+                    {
+                        sess7dTokens += tot;
+                        sess7dCost += cost;
+                        sess7dTurns++;
+                        long ctx = e.UncachedIn + e.CacheRead + e.CacheWrite;
+                        if (ctx > sessMaxCtx) sessMaxCtx = ctx;
+                    }
+                }
+
+                if (sess7dCost > 0.05)
+                {
+                    SessionBurner sb = new SessionBurner();
+                    sb.ProviderId = "claude";
+                    sb.Title = string.IsNullOrEmpty(cfd.Title) ? "Claude Code 对话" : cfd.Title;
+                    sb.TotalTokens = sess7dTokens;
+                    sb.EquivalentCostUsd = sess7dCost;
+                    sb.MaxContextTokens = sessMaxCtx;
+                    sb.HasContextBloat = sessMaxCtx >= 120000L;
+                    sb.TurnCount = sess7dTurns;
+                    allBurners.Add(sb);
+                }
+            }
+        }
+
+        private static CachedFileData GetOrParseClaudeCodeFile(FileInfo fi)
+        {
+            string key = fi.FullName;
+            long ticks = fi.LastWriteTimeUtc.Ticks;
+            long len = fi.Length;
+
+            lock (CacheLock)
+            {
+                CachedFileData hit;
+                if (FileCache.TryGetValue(key, out hit) && hit.LastWriteTicks == ticks && hit.FileLength == len)
+                {
+                    return hit;
+                }
+            }
+
+            List<TurnEntry> list = new List<TurnEntry>();
+            string title = "";
+            try
+            {
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                ser.MaxJsonLength = 32 * 1024 * 1024;
+                HashSet<string> seenMsgIds = new HashSet<string>(StringComparer.Ordinal);
+
+                using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    string line;
+                    int lineIdx = 0;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        lineIdx++;
+                        if (title.Length == 0 && lineIdx <= 12 && line.IndexOf("\"user\"", StringComparison.Ordinal) >= 0)
+                        {
+                            try
+                            {
+                                Dictionary<string, object> uo = ser.DeserializeObject(line) as Dictionary<string, object>;
+                                Dictionary<string, object> umsg = CodexProvider.GetDict(uo, "message");
+                                object uc;
+                                if (umsg != null && umsg.TryGetValue("content", out uc) && uc is string)
+                                {
+                                    title = CleanTitle((string)uc);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+
+                        if (line.IndexOf("\"usage\"", StringComparison.Ordinal) < 0) continue;
+
+                        try
+                        {
+                            Dictionary<string, object> root = ser.DeserializeObject(line) as Dictionary<string, object>;
+                            if (root == null) continue;
+                            object tsObj;
+                            if (!root.TryGetValue("timestamp", out tsObj) || tsObj == null) continue;
+                            DateTime parsedTs;
+                            if (!DateTime.TryParse(
+                                tsObj.ToString(),
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                                out parsedTs))
+                            {
+                                continue;
+                            }
+
+                            Dictionary<string, object> msg = CodexProvider.GetDict(root, "message");
+                            if (msg == null) continue;
+                            object idObj;
+                            if (msg.TryGetValue("id", out idObj) && idObj != null)
+                            {
+                                string mid = idObj.ToString();
+                                if (mid.Length > 0 && !seenMsgIds.Add(mid)) continue;
+                            }
+
+                            Dictionary<string, object> usage = CodexProvider.GetDict(msg, "usage");
+                            if (usage == null) continue;
+
+                            double dIn, dCaR, dCaW, dOut;
+                            long inTok = CodexProvider.TryGetDouble(usage, "input_tokens", out dIn) ? (long)Math.Round(dIn) : 0L;
+                            long caR = CodexProvider.TryGetDouble(usage, "cache_read_input_tokens", out dCaR) ? (long)Math.Round(dCaR) : 0L;
+                            long caW = CodexProvider.TryGetDouble(usage, "cache_creation_input_tokens", out dCaW) ? (long)Math.Round(dCaW) : 0L;
+                            long outTok = CodexProvider.TryGetDouble(usage, "output_tokens", out dOut) ? (long)Math.Round(dOut) : 0L;
+                            if (inTok + caR + caW + outTok <= 0) continue;
+
+                            string model = "claude";
+                            object mObj;
+                            if (msg.TryGetValue("model", out mObj) && mObj != null && mObj.ToString().Length > 0)
+                            {
+                                model = mObj.ToString();
+                            }
+
+                            TurnEntry te = new TurnEntry();
+                            te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
+                            te.Model = model;
+                            te.UncachedIn = inTok;
+                            te.CacheRead = caR;
+                            te.CacheWrite = caW;
+                            te.Output = outTok;
+                            te.ObservedUsedPct = -1.0;
+                            list.Add(te);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (title.Length == 0 && fi.Directory != null)
+            {
+                title = CleanTitle(fi.Directory.Name);
+            }
+            CachedFileData data = new CachedFileData
+            {
+                LastWriteTicks = ticks,
+                FileLength = len,
+                Title = title,
+                Turns = list
+            };
+            lock (CacheLock)
+            {
+                FileCache[key] = data;
+            }
+            return data;
+        }
+
+        private static void ScanCcSwitchExtras(
+            long rolling30dStart,
+            long rolling7dStart,
+            long nowUnix,
+            DateTime day0Local,
+            bool skipClaudeApp,
+            List<DailySpendPoint> daily7d,
+            ChannelBreakdown chClaudeCode,
+            ChannelBreakdown chExtra,
+            Dictionary<string, FamilyAccumulator> families,
+            ref long monthTokens,
+            ref double monthCost)
+        {
+            List<CcSwitchLogRow> rows = WinSqliteReader.ReadCcSwitchExtraLogs(rolling30dStart, skipClaudeApp);
+            if (rows.Count == 0) return;
+
+            HashSet<string> extraApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                CcSwitchLogRow r = rows[i];
+                if (r.CreatedAtUnix <= 0 || r.CreatedAtUnix > nowUnix + 60) continue;
+                long tot = r.InputTokens + r.OutputTokens + r.CacheReadTokens + r.CacheCreationTokens;
+                double cost = r.TotalCostUsd;
+                if (tot <= 0 && cost <= 0.0) continue;
+
+                RecordDailyAnd30d(r.CreatedAtUnix, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
+
+                string appLower = string.IsNullOrEmpty(r.AppType) ? "other" : r.AppType.ToLowerInvariant();
+                bool isClaudeApp = appLower == "claude";
+                ChannelBreakdown targetCh = isClaudeApp ? chClaudeCode : chExtra;
+                string famId = ClassifyFamily(r.Model, isClaudeApp ? "claude" : "other");
+                string srcLbl = isClaudeApp ? "Claude Code" : r.AppType;
+                if (!isClaudeApp && !string.IsNullOrEmpty(r.AppType))
+                {
+                    extraApps.Add(r.AppType);
+                }
+
+                AddChannelAndFamily(
+                    r.CreatedAtUnix, rolling30dStart, rolling7dStart,
+                    r.InputTokens, r.CacheReadTokens, r.CacheCreationTokens, r.OutputTokens, cost,
+                    targetCh, families, famId, srcLbl);
+            }
+
+            if (extraApps.Count > 0)
+            {
+                List<string> names = new List<string>(extraApps);
+                names.Sort(StringComparer.OrdinalIgnoreCase);
+                chExtra.Subtitle = string.Join(" · ", names.ToArray());
+            }
+        }
+
         private static double ComputeCost(TurnEntry e, ModelPriceRule rule)
         {
             double inCost = (e.UncachedIn / 1000000.0) * rule.InputPerM;
             double caCost = (e.CacheRead / 1000000.0) * rule.CacheReadPerM;
+            double cwCost = (e.CacheWrite / 1000000.0) * (rule.InputPerM * 1.25);
             double outCost = (e.Output / 1000000.0) * rule.OutputPerM;
-            return inCost + caCost + outCost;
+            return inCost + caCost + cwCost + outCost;
         }
 
         private static void Accumulate(WindowUsageStats s, TurnEntry e, double cost)

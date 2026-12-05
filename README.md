@@ -7,7 +7,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
-  <img src="https://img.shields.io/badge/Size-~110%20KB%20Single%20EXE-10B981?style=flat-square" alt="110KB Native EXE" />
+  <img src="https://img.shields.io/badge/Size-~124%20KB%20Single%20EXE-10B981?style=flat-square" alt="124KB Native EXE" />
   <img src="https://img.shields.io/badge/Runtime-.NET%204.x%20Built--in-7C3AED?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Privacy-100%25%20Local-F97316?style=flat-square" alt="100% Local" />
   <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />
@@ -36,17 +36,23 @@
 
 <table>
   <tr>
-    <td width="50%" align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <br />
-      <img src="docs/assets/popup.png" alt="AIQuotaBar Quota Tab" width="350" />
+      <img src="docs/assets/popup.png" alt="AIQuotaBar Quota Tab" width="290" />
       <br />
-      <sub><b>「额度」视图</b><br />双层同心环 · 进度条时间基准刻度线（宽裕/均衡/见底预测）· 底部一行周期速览</sub>
+      <sub><b>「额度」视图</b><br />双层同心环 · 时间基准刻度线 · 底部一行周期速览</sub>
     </td>
-    <td width="50%" align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <br />
-      <img src="docs/assets/popup_stats.png" alt="AIQuotaBar Stats Tab" width="350" />
+      <img src="docs/assets/popup_stats.png" alt="AIQuotaBar Stats By Source" width="290" />
       <br />
-      <sub><b>「统计」视图（v1.2.0 全面升级）</b><br />近 30 天订阅回本倍率 · 7 日燃烧曲线 Sparkline · 周/5h 美元反推 · 本周吞金兽 Top 3</sub>
+      <sub><b>「统计 · 按来源」（v1.3.0）</b><br />30 天全平台回本 · 渠道占比彩条 · Claude Code / CC-Switch 独立卡</sub>
+    </td>
+    <td width="34%" align="center" valign="top">
+      <br />
+      <img src="docs/assets/popup_models.png" alt="AIQuotaBar Stats By Model Family" width="290" />
+      <br />
+      <sub><b>「统计 · 按模型家族」（v1.3.0）</b><br />跨渠道合并 Gemini / GPT / Claude 家族总账 · 吞金兽 Top 3</sub>
     </td>
   </tr>
 </table>
@@ -75,7 +81,7 @@
 | 🎯 **瓶颈优先显示** | 自动比较 5 小时窗口与 7 天周限额，始终以**更低（更早用尽）的真实可用额度**为主视觉，彻底避免高 5h 额度带来的误判 |
 | ⏱️ **时间基准刻度线 & 断粮预测** | 进度条上实时绘制「时间基准刻度线」，自动标注 **`宽裕`** / **`均衡`** / **`可放开用`** / **`约 Xh 见底`**，一眼看清当前节奏能否撑到重置 |
 | 📊 **周期 Token 统计 & 美元上限反推** | 增量解析本周期内全部本机对话日志，精准汇总总 M Token、新输入 / 缓存命中率 / 输出，结合增量校准算法反推 5 小时与每周等效美元上限 |
-| 🔥 **月度回本率 + 7 日曲线 + 吞金兽 Top 3** | 计算近 30 天等效 API 总价值与订阅回本倍率（如 `回本 2.7x`），绘制平滑 7 日消耗曲线，并自动揪出本周最烧钱的 Top 3 会话与 `>120K` 长上下文膨胀 |
+| 🔥 **全平台统一总账 + 渠道占比 + 按模型合并** | 原生汇总 Codex + Antigravity + **Claude Code**（含写缓存计费），并支持零依赖只读补齐 **CC-Switch** 其他工具记录；顶部展示 30 天回本倍率、7 日燃烧曲线与渠道占比彩条，支持一键切换 **`按来源`** / **`按模型`**（把反重力 Claude 与自接 Claude Code 合并看总账）及跨渠道 **吞金兽 Top 3** |
 | 🪟 **原生融入 Windows 11 任务栏** | 零外框直接绘制，自动读取浅色 / 深色任务栏主题，通过 UI Automation 自动避开天气按钮与开始菜单，全屏看视频/游戏时自动隐藏 |
 | 🎨 **精致现代排版** | 采用 `MiSans`（中文界面）+ `Bahnschrift`（DIN 风格几何数字 + 大小号错落 `%`），无任何老式 Win32 标题栏与关闭叉号 |
 | 🪶 **极致轻量，零运行依赖** | 纯 C# WPF 原生编译，单文件仅 **~110 KB**，直接利用 Windows 自带的 .NET Framework 4.x，无需安装 Electron / Node / Python 运行时 |
@@ -93,6 +99,8 @@ AIQuotaBar 只使用**官方公开且纯本地**的数据渠道：
 | **Codex** | 自动扫描 `CODEX_HOME/sessions/**/*.jsonl` 与 `~/.codex/sessions/**/*.jsonl` | 最新会话中的官方 `payload.rate_limits`（7 天窗口余量、重置时间戳、`Pro` 等套餐标识） |
 | **Antigravity (`Gemini 池`)** | 调用官方 CLI：`agy usage --json` | `Gemini Models` 模型组的 5 小时 & 7 天精确剩余比例与重置时间 |
 | **Claude (`反重力池`)** | 同一次 `agy usage --json` 调用 | `Claude and GPT models` 模型组的 5 小时 & 7 天精确剩余比例与重置时间 |
+| **Claude Code (`自接 / API`)** | 自动扫描 `CLAUDE_CONFIG_DIR/projects` 与 `~/.claude/projects/**/*.jsonl` | 独立记录 `input`、`cache_creation`（1.25× 写缓存）、`cache_read`、`output`，并入全平台总账与 Claude 家族汇总（不污染反重力额度反推） |
+| **其他工具（可选 CC-Switch 补齐）** | 通过 Windows 内置 `winsqlite3.dll` 只读查询 `~/.cc-switch/cc-switch.db` 的 `proxy_request_logs` | 自动去重补齐其余工具（如 `workbuddy`、`dsh` 等）用量，绝不读取密钥表，不重复计入 Codex/Antigravity |
 
 > 当网络波动或 CLI 暂时不可用时，界面会自动回退到本地 `data/cache.json` 并显示 `缓存 · X分钟前` 标签，不会出现空白闪烁。
 
@@ -165,7 +173,8 @@ AIQuotaBar/
     ├── Program.cs               # 入口、单实例互斥、托盘图标、定时刷新与预览渲染
     ├── Models.cs                # 数据模型、瓶颈判定（GetBottleneck）与本地缓存读写
     ├── Providers.cs             # Codex JSONL 解析器、Antigravity CLI 调用与时间格式化
-    ├── TokenLedger.cs           # 周期 Token 增量扫描、增量美元反推、30 天 ROI 与 Top 3 吞金兽分析
+    ├── TokenLedger.cs           # 多源 Token 增量扫描（Codex/Antigravity/Claude Code/CC-Switch）、ROI 与 Top 3 分析
+    ├── WinSqliteReader.cs       # 基于 Windows 内置 winsqlite3.dll 的零依赖只读 CC-Switch 用量读取器
     ├── Sparkline.cs             # 平滑贝塞尔 7 日燃烧趋势折线图与悬停提示控件
     ├── Theme.cs                 # 浅色/深色主题调色板、告警色阶与 MiSans/Bahnschrift 字体定义
     ├── Icons.cs                 # OpenAI / Antigravity / Claude 矢量与高清图标绘制

@@ -257,10 +257,11 @@ namespace AIQuotaBar
             QuotaSnapshot baseSnap = _snapshot;
             string agyPath = _settings.AgyPath;
             string codexHome = _settings.CodexHome;
+            string claudeDir = _settings.ClaudeConfigDir;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                QuotaSnapshot fresh = RefreshAll(baseSnap, agyPath, codexHome);
+                QuotaSnapshot fresh = RefreshAll(baseSnap, agyPath, codexHome, claudeDir);
                 _app.Dispatcher.BeginInvoke(new Action(delegate
                 {
                     _snapshot = fresh;
@@ -271,7 +272,7 @@ namespace AIQuotaBar
             });
         }
 
-        public static QuotaSnapshot RefreshAll(QuotaSnapshot previous, string agyPath, string codexHome)
+        public static QuotaSnapshot RefreshAll(QuotaSnapshot previous, string agyPath, string codexHome, string claudeDir)
         {
             QuotaSnapshot next = new QuotaSnapshot();
             next.Codex = CodexProvider.Fetch(previous != null ? previous.Codex : null, codexHome);
@@ -288,7 +289,7 @@ namespace AIQuotaBar
             next.Antigravity = gem;
             next.Claude = claude;
             next.LastUpdatedUnix = TimeFormatter.NowUnix();
-            TokenLedgerService.EnrichSnapshot(next, codexHome);
+            TokenLedgerService.EnrichSnapshot(next, codexHome, claudeDir);
             return next;
         }
 
@@ -327,7 +328,7 @@ namespace AIQuotaBar
             QuotaSnapshot snap = useDemoData ? BuildDemoSnapshot() : CacheStore.LoadCache();
             if (!useDemoData && !snap.Codex.HasData && !snap.Antigravity.HasData)
             {
-                snap = QuotaAppController.RefreshAll(snap, s.AgyPath, s.CodexHome);
+                snap = QuotaAppController.RefreshAll(snap, s.AgyPath, s.CodexHome, s.ClaudeConfigDir);
             }
 
             PopupWindow pw = new PopupWindow();
@@ -342,6 +343,12 @@ namespace AIQuotaBar
             pw.SetActiveTab(1);
             pw.UpdateLayout();
             SaveElementPng((FrameworkElement)pw.Content, popupBg, Path.Combine(dir, "popup_stats.png"));
+            if (useDemoData)
+            {
+                pw.SetStatsGroupByModel(true);
+                pw.UpdateLayout();
+                SaveElementPng((FrameworkElement)pw.Content, popupBg, Path.Combine(dir, "popup_models.png"));
+            }
             pw.Close();
 
             ThemePalette tp = ThemePalette.ForTaskbar();
@@ -491,6 +498,51 @@ namespace AIQuotaBar
                 HasContextBloat = true,
                 TurnCount = 52
             });
+            ChannelBreakdown dGem = new ChannelBreakdown
+            {
+                Id = "antigravity", DisplayName = "Antigravity", Subtitle = "Gemini 池", AccentHex = "#7C3AED",
+                Tokens30d = 1040000000L, CostUsd30d = 268.0, Tokens7d = 514100000L, CostUsd7d = 129.0
+            };
+            ChannelBreakdown dCodex = new ChannelBreakdown
+            {
+                Id = "codex", DisplayName = "Codex", Subtitle = "OpenAI 订阅", AccentHex = "#10A37F",
+                Tokens30d = 460000000L, CostUsd30d = 164.0, Tokens7d = 144400000L, CostUsd7d = 92.4
+            };
+            ChannelBreakdown dClAgy = new ChannelBreakdown
+            {
+                Id = "claude", DisplayName = "Claude (反重力)", Subtitle = "反重力池", AccentHex = "#D97757",
+                Tokens30d = 112000000L, CostUsd30d = 92.0, Tokens7d = 43420000L, CostUsd7d = 55.8
+            };
+            ChannelBreakdown dClCode = new ChannelBreakdown
+            {
+                Id = "claude_code", DisplayName = "Claude Code", Subtitle = "自接 / API", AccentHex = "#EA580C",
+                Tokens30d = 68000000L, CostUsd30d = 60.0, Tokens7d = 21800000L, CostUsd7d = 28.4,
+                Uncached7d = 1400000L, CacheRead7d = 18900000L, CacheWrite7d = 1150000L, Output7d = 350000L, TurnCount30d = 186
+            };
+            ga.Channels.Add(dGem);
+            ga.Channels.Add(dCodex);
+            ga.Channels.Add(dClAgy);
+            ga.Channels.Add(dClCode);
+            ga.ClaudeCodeChannel = dClCode;
+
+            ga.Families.Add(new ModelFamilySummary
+            {
+                FamilyId = "gemini", DisplayName = "Gemini 家族", SourcesLabel = "反重力", IconId = "antigravity", AccentHex = "#7C3AED",
+                Tokens7d = 514100000L, CostUsd7d = 129.0, Tokens30d = 1040000000L, CostUsd30d = 268.0,
+                Uncached7d = 48200000L, CacheRead7d = 462000000L, Output7d = 3850000L
+            });
+            ga.Families.Add(new ModelFamilySummary
+            {
+                FamilyId = "gpt", DisplayName = "GPT / Codex 家族", SourcesLabel = "Codex", IconId = "codex", AccentHex = "#10A37F",
+                Tokens7d = 144400000L, CostUsd7d = 92.4, Tokens30d = 460000000L, CostUsd30d = 164.0,
+                Uncached7d = 14200000L, CacheRead7d = 128500000L, Output7d = 1650000L
+            });
+            ga.Families.Add(new ModelFamilySummary
+            {
+                FamilyId = "claude", DisplayName = "Claude 家族", SourcesLabel = "反重力池 + Claude Code", IconId = "claude", AccentHex = "#D97757",
+                Tokens7d = 65220000L, CostUsd7d = 84.2, Tokens30d = 180000000L, CostUsd30d = 152.0,
+                Uncached7d = 6750000L, CacheRead7d = 57500000L, Output7d = 970000L
+            });
             snap.Analytics = ga;
 
             return snap;
@@ -556,7 +608,7 @@ namespace AIQuotaBar
             {
                 AppSettings settings = CacheStore.LoadSettings();
                 QuotaSnapshot prev = CacheStore.LoadCache();
-                QuotaSnapshot snap = QuotaAppController.RefreshAll(prev, settings.AgyPath, settings.CodexHome);
+                QuotaSnapshot snap = QuotaAppController.RefreshAll(prev, settings.AgyPath, settings.CodexHome, settings.ClaudeConfigDir);
                 CacheStore.SaveCache(snap);
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 string json = ser.Serialize(snap);

@@ -124,6 +124,7 @@ namespace AIQuotaBar
         public int RefreshIntervalSeconds { get; set; }
         public string AgyPath { get; set; }
         public string CodexHome { get; set; }
+        public string ClaudeConfigDir { get; set; }
         public double CustomLeftDip { get; set; }
 
         public AppSettings()
@@ -133,6 +134,7 @@ namespace AIQuotaBar
             RefreshIntervalSeconds = 300;
             AgyPath = "";
             CodexHome = "";
+            ClaudeConfigDir = "";
             CustomLeftDip = -1.0;
         }
     }
@@ -242,6 +244,7 @@ namespace AIQuotaBar
                     {
                         if (loaded.AgyPath == null) loaded.AgyPath = "";
                         if (loaded.CodexHome == null) loaded.CodexHome = "";
+                        if (loaded.ClaudeConfigDir == null) loaded.ClaudeConfigDir = "";
                         if (loaded.RefreshIntervalSeconds < 30)
                         {
                             loaded.RefreshIntervalSeconds = 300;
