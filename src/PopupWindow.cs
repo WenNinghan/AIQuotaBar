@@ -22,6 +22,7 @@ namespace AIQuotaBar
         private readonly Border _segTrack;
         private readonly Button _tabQuota;
         private readonly Button _tabStats;
+        private readonly ScrollViewer _cardsScroll;
         private readonly StackPanel _cardsPanel;
         private readonly Button _btnMode;
         private readonly Button _btnRefresh;
@@ -131,9 +132,15 @@ namespace AIQuotaBar
 
             rootStack.Children.Add(header);
 
-            // Cards container
+            // Cards container (scrollable in Stats tab so it never overflows shorter screens)
             _cardsPanel = new StackPanel();
-            rootStack.Children.Add(_cardsPanel);
+            _cardsScroll = new ScrollViewer();
+            _cardsScroll.Content = _cardsPanel;
+            _cardsScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            _cardsScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _cardsScroll.BorderThickness = new Thickness(0);
+            _cardsScroll.Padding = new Thickness(0);
+            rootStack.Children.Add(_cardsScroll);
 
             // Bottom pill action row
             Grid btnGrid = new Grid();
@@ -310,6 +317,8 @@ namespace AIQuotaBar
             List<ProviderQuota> list = snapshot.AsList();
             if (_activeTab == 0)
             {
+                _cardsScroll.MaxHeight = double.PositiveInfinity;
+                _cardsScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
                 for (int i = 0; i < list.Count; i++)
                 {
                     _cardsPanel.Children.Add(BuildQuotaCard(list[i], settings.ShowRemaining, i == list.Count - 1));
@@ -317,9 +326,21 @@ namespace AIQuotaBar
             }
             else
             {
+                double maxH = PreviewMode ? double.PositiveInfinity : Math.Max(420.0, SystemParameters.WorkArea.Height - 170.0);
+                _cardsScroll.MaxHeight = maxH;
+                _cardsScroll.VerticalScrollBarVisibility = PreviewMode ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+
+                if (snapshot.Analytics != null && snapshot.Analytics.Daily7d != null && snapshot.Analytics.Daily7d.Count >= 2)
+                {
+                    _cardsPanel.Children.Add(BuildRoiSparklineCard(snapshot.Analytics));
+                }
                 for (int i = 0; i < list.Count; i++)
                 {
-                    _cardsPanel.Children.Add(BuildStatsCard(list[i], i == list.Count - 1));
+                    _cardsPanel.Children.Add(BuildStatsCard(list[i], false));
+                }
+                if (snapshot.Analytics != null && snapshot.Analytics.TopBurners7d != null && snapshot.Analytics.TopBurners7d.Count > 0)
+                {
+                    _cardsPanel.Children.Add(BuildTopBurnersCard(snapshot.Analytics.TopBurners7d));
                 }
                 _cardsPanel.Children.Add(BuildStatsDisclaimerBar());
             }
@@ -682,18 +703,176 @@ namespace AIQuotaBar
             return b;
         }
 
+        private Border BuildRoiSparklineCard(GlobalAnalytics ga)
+        {
+            Border card = CreateCardShell(false);
+            StackPanel stack = new StackPanel();
+
+            Color titleFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
+            Color mutedFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+
+            // Header row
+            Grid hdr = new Grid();
+            TextBlock title = MakeText("近 30 天回本 & 7 日趋势", UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
+            title.HorizontalAlignment = HorizontalAlignment.Left;
+            title.VerticalAlignment = VerticalAlignment.Center;
+            hdr.Children.Add(title);
+
+            bool profitable = ga.RoiMultiplier >= 1.0;
+            Color roiBg = profitable
+                ? (_pal.IsLight ? Color.FromRgb(236, 253, 245) : Color.FromArgb(45, 16, 185, 129))
+                : (_pal.IsLight ? Color.FromRgb(255, 251, 235) : Color.FromArgb(45, 245, 158, 11));
+            Color roiFg = profitable
+                ? (_pal.IsLight ? Color.FromRgb(4, 120, 87) : Color.FromRgb(110, 231, 183))
+                : (_pal.IsLight ? Color.FromRgb(180, 83, 9) : Color.FromRgb(252, 211, 77));
+            string roiText = string.Format(CultureInfo.InvariantCulture, "回本 {0:0.0}x", ga.RoiMultiplier);
+            Border roiPill = CreatePillTag(roiText, roiBg, roiFg, true);
+            roiPill.HorizontalAlignment = HorizontalAlignment.Right;
+            hdr.Children.Add(roiPill);
+            stack.Children.Add(hdr);
+
+            // Hero value row
+            StackPanel heroRow = new StackPanel();
+            heroRow.Orientation = Orientation.Horizontal;
+            heroRow.Margin = new Thickness(0, 6, 0, 0);
+
+            TextBlock usdTb = MakeText(TokenFormatter.FormatUsd(ga.Rolling30dCostUsd), UiFonts.Numeric, 21.0, FontWeights.SemiBold, titleFg);
+            usdTb.VerticalAlignment = VerticalAlignment.Bottom;
+            heroRow.Children.Add(usdTb);
+
+            TextBlock subTb = MakeText(
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "  月费基数 {0} · {1} tokens",
+                    TokenFormatter.FormatUsd(ga.MonthlyPlanTotalUsd),
+                    TokenFormatter.FormatTokens(ga.Rolling30dTokens)),
+                UiFonts.Main, 10.4, FontWeights.Normal, mutedFg);
+            subTb.VerticalAlignment = VerticalAlignment.Bottom;
+            subTb.Margin = new Thickness(0, 0, 0, 3);
+            heroRow.Children.Add(subTb);
+            stack.Children.Add(heroRow);
+
+            // 7-day smooth vector sparkline
+            Color sparkAccent = Color.FromRgb(124, 58, 237);
+            SparklineView spark = new SparklineView(ga.Daily7d, sparkAccent, _pal, 48.0);
+            stack.Children.Add(spark);
+
+            card.Child = stack;
+            return card;
+        }
+
+        private Border BuildTopBurnersCard(List<SessionBurner> burners)
+        {
+            Border card = CreateCardShell(true);
+            StackPanel stack = new StackPanel();
+
+            Color titleFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
+            Color mutedFg = _pal.IsLight ? Color.FromRgb(120, 132, 152) : Color.FromRgb(148, 163, 184);
+
+            Grid hdr = new Grid();
+            hdr.Margin = new Thickness(0, 0, 0, 8);
+            TextBlock title = MakeText("本周吞金兽 Top 3", UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
+            title.HorizontalAlignment = HorizontalAlignment.Left;
+            hdr.Children.Add(title);
+
+            TextBlock hint = MakeText("按近 7 日等效费用", UiFonts.Main, 10.2, FontWeights.Normal, mutedFg);
+            hint.HorizontalAlignment = HorizontalAlignment.Right;
+            hint.VerticalAlignment = VerticalAlignment.Center;
+            hdr.Children.Add(hint);
+            stack.Children.Add(hdr);
+
+            for (int i = 0; i < burners.Count; i++)
+            {
+                SessionBurner b = burners[i];
+                Grid row = new Grid();
+                row.Margin = new Thickness(0, i == 0 ? 0 : 7, 0, 0);
+
+                ColumnDefinition c0 = new ColumnDefinition(); c0.Width = GridLength.Auto;
+                ColumnDefinition c1 = new ColumnDefinition(); c1.Width = GridLength.Auto;
+                ColumnDefinition c2 = new ColumnDefinition(); c2.Width = new GridLength(1, GridUnitType.Star);
+                ColumnDefinition c3 = new ColumnDefinition(); c3.Width = GridLength.Auto;
+                row.ColumnDefinitions.Add(c0);
+                row.ColumnDefinitions.Add(c1);
+                row.ColumnDefinitions.Add(c2);
+                row.ColumnDefinitions.Add(c3);
+
+                // Rank dot
+                Border rank = new Border();
+                rank.Width = 17;
+                rank.Height = 17;
+                rank.CornerRadius = new CornerRadius(5);
+                rank.Margin = new Thickness(0, 0, 7, 0);
+                rank.VerticalAlignment = VerticalAlignment.Center;
+                rank.Background = ThemePalette.B(i == 0
+                    ? (_pal.IsLight ? Color.FromRgb(254, 243, 199) : Color.FromArgb(55, 245, 158, 11))
+                    : (_pal.IsLight ? Color.FromRgb(241, 245, 249) : Color.FromRgb(48, 54, 70)));
+                TextBlock rNum = MakeText((i + 1).ToString(CultureInfo.InvariantCulture), UiFonts.Numeric, 10.2, FontWeights.Bold,
+                    i == 0 ? (_pal.IsLight ? Color.FromRgb(180, 83, 9) : Color.FromRgb(252, 211, 77)) : mutedFg);
+                rNum.HorizontalAlignment = HorizontalAlignment.Center;
+                rNum.VerticalAlignment = VerticalAlignment.Center;
+                rank.Child = rNum;
+                Grid.SetColumn(rank, 0);
+                row.Children.Add(rank);
+
+                FrameworkElement ico = Icons.CreateProviderLogo(b.ProviderId, 14, _pal.IsLight);
+                ico.Margin = new Thickness(0, 0, 6, 0);
+                ico.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(ico, 1);
+                row.Children.Add(ico);
+
+                StackPanel mid = new StackPanel();
+                mid.Orientation = Orientation.Horizontal;
+                mid.VerticalAlignment = VerticalAlignment.Center;
+                mid.Margin = new Thickness(0, 0, 6, 0);
+
+                TextBlock nameTb = MakeText(b.Title, UiFonts.Main, 11.4, FontWeights.Medium, titleFg);
+                nameTb.TextTrimming = TextTrimming.CharacterEllipsis;
+                nameTb.MaxWidth = b.HasContextBloat ? 132 : 185;
+                nameTb.VerticalAlignment = VerticalAlignment.Center;
+                mid.Children.Add(nameTb);
+
+                if (b.HasContextBloat)
+                {
+                    Border bloat = CreatePillTag(
+                        "长上下文",
+                        _pal.IsLight ? Color.FromRgb(255, 247, 237) : Color.FromArgb(45, 249, 115, 22),
+                        _pal.IsLight ? Color.FromRgb(194, 65, 12) : Color.FromRgb(253, 186, 116),
+                        false);
+                    bloat.Margin = new Thickness(5, 0, 0, 0);
+                    bloat.Padding = new Thickness(5, 1, 5, 1.5);
+                    bloat.ToolTip = string.Format("单轮峰值上下文达 {0} tokens，建议适时 /compact 或开新会话省额度", TokenFormatter.FormatTokens(b.MaxContextTokens));
+                    mid.Children.Add(bloat);
+                }
+                Grid.SetColumn(mid, 2);
+                row.Children.Add(mid);
+
+                TextBlock costTb = new TextBlock();
+                costTb.HorizontalAlignment = HorizontalAlignment.Right;
+                costTb.VerticalAlignment = VerticalAlignment.Center;
+                costTb.Inlines.Add(MakeRun(TokenFormatter.FormatUsd(b.EquivalentCostUsd), UiFonts.Numeric, 12.0, FontWeights.SemiBold, titleFg));
+                costTb.Inlines.Add(MakeRun(" · " + TokenFormatter.FormatTokens(b.TotalTokens), UiFonts.Numeric, 10.2, FontWeights.Normal, mutedFg));
+                Grid.SetColumn(costTb, 3);
+                row.Children.Add(costTb);
+
+                stack.Children.Add(row);
+            }
+
+            card.Child = stack;
+            return card;
+        }
+
         private Grid BuildStatsDisclaimerBar()
         {
             Grid g = new Grid();
             g.Margin = new Thickness(4, 9, 4, 0);
 
             Color mutedFg = _pal.IsLight ? Color.FromRgb(120, 132, 152) : Color.FromRgb(148, 163, 184);
-            TextBlock note = MakeText("基于本机日志与公开 API 单价估算（多端使用会偏低）", UiFonts.Main, 10.2, FontWeights.Normal, mutedFg);
+            TextBlock note = MakeText("基于本机日志估算 · 可自定义单价与月费", UiFonts.Main, 10.2, FontWeights.Normal, mutedFg);
             note.HorizontalAlignment = HorizontalAlignment.Left;
             note.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(note);
 
-            TextBlock link = MakeText("编辑单价 ↗", UiFonts.Main, 10.5, FontWeights.Medium,
+            TextBlock link = MakeText("编辑配置 ↗", UiFonts.Main, 10.5, FontWeights.Medium,
                 _pal.IsLight ? Color.FromRgb(37, 99, 235) : Color.FromRgb(96, 165, 250));
             link.HorizontalAlignment = HorizontalAlignment.Right;
             link.VerticalAlignment = VerticalAlignment.Center;
@@ -867,13 +1046,116 @@ namespace AIQuotaBar
             StackPanel sp = new StackPanel();
             sp.Margin = new Thickness(0, 0, 0, addGap ? 11 : 0);
 
+            // Compute time pacing benchmark for Feature #1
+            bool hasPacing = false;
+            double timeLeftPct = 0.0;
+            double pacingMarkerFrac = 0.0;
+            string pacingChipText = "";
+            Color pacingBg = Colors.Transparent;
+            Color pacingFg = Colors.Transparent;
+            string pacingTooltip = "";
+
+            if (w.HasResetTime && w.ResetAtUnix > 0 && w.WindowMinutes > 0)
+            {
+                long nowUnix = TimeFormatter.NowUnix();
+                double totalSec = w.WindowMinutes * 60.0;
+                double leftSec = w.ResetAtUnix - nowUnix;
+                if (leftSec > 0 && leftSec <= totalSec)
+                {
+                    hasPacing = true;
+                    timeLeftPct = (leftSec / totalSec) * 100.0;
+                    pacingMarkerFrac = showRemaining ? (timeLeftPct / 100.0) : ((100.0 - timeLeftPct) / 100.0);
+
+                    double delta = w.RemainingPercent - timeLeftPct;
+                    double elapsedHours = (totalSec - leftSec) / 3600.0;
+                    string statusLabel;
+
+                    if (w.WindowMinutes >= 9000 && timeLeftPct <= 30.0 && w.RemainingPercent >= 45.0)
+                    {
+                        statusLabel = "可放开用";
+                        pacingChipText = statusLabel;
+                        pacingBg = _pal.IsLight ? Color.FromRgb(238, 242, 255) : Color.FromArgb(45, 99, 102, 241);
+                        pacingFg = _pal.IsLight ? Color.FromRgb(79, 70, 229) : Color.FromRgb(165, 180, 252);
+                    }
+                    else if (delta >= 10.0)
+                    {
+                        statusLabel = "宽裕";
+                        if (w.WindowMinutes >= 9000) pacingChipText = statusLabel;
+                        pacingBg = _pal.IsLight ? Color.FromRgb(236, 253, 245) : Color.FromArgb(42, 16, 185, 129);
+                        pacingFg = _pal.IsLight ? Color.FromRgb(4, 120, 87) : Color.FromRgb(110, 231, 183);
+                    }
+                    else if (delta <= -10.0)
+                    {
+                        statusLabel = "偏快";
+                        if (w.WindowMinutes >= 9000)
+                        {
+                            if (w.RemainingPercent <= 2.0)
+                            {
+                                pacingChipText = "即将耗尽";
+                            }
+                            else if (w.UsedPercent >= 10.0 && elapsedHours >= 2.0)
+                            {
+                                double runwayHrs = w.RemainingPercent / (w.UsedPercent / elapsedHours);
+                                if (runwayHrs < leftSec / 3600.0)
+                                {
+                                    pacingChipText = runwayHrs >= 24.0
+                                        ? string.Format(CultureInfo.InvariantCulture, "约{0:0.#}天见底", runwayHrs / 24.0)
+                                        : string.Format(CultureInfo.InvariantCulture, "约{0:0}h见底", Math.Max(1.0, Math.Round(runwayHrs)));
+                                }
+                                else
+                                {
+                                    pacingChipText = "偏快";
+                                }
+                            }
+                            else
+                            {
+                                pacingChipText = "偏快";
+                            }
+                        }
+                        pacingBg = _pal.IsLight ? Color.FromRgb(254, 242, 242) : Color.FromArgb(45, 239, 68, 68);
+                        pacingFg = _pal.IsLight ? Color.FromRgb(220, 38, 38) : Color.FromRgb(252, 165, 165);
+                    }
+                    else
+                    {
+                        statusLabel = "均衡";
+                        if (w.WindowMinutes >= 9000) pacingChipText = statusLabel;
+                        pacingBg = _pal.IsLight ? Color.FromRgb(241, 245, 249) : Color.FromRgb(48, 54, 70);
+                        pacingFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+                    }
+
+                    pacingTooltip = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "时间基准线：周期尚余 {0:0}% 时间 · 当前剩余 {1:0.#}%（{2} {3:+0.#;-0.#;0}%）",
+                        timeLeftPct, w.RemainingPercent, statusLabel, delta);
+                }
+            }
+
             Grid top = new Grid();
+            StackPanel leftGroup = new StackPanel();
+            leftGroup.Orientation = Orientation.Horizontal;
+            leftGroup.HorizontalAlignment = HorizontalAlignment.Left;
+            leftGroup.VerticalAlignment = VerticalAlignment.Center;
+
             TextBlock label = new TextBlock();
             label.Text = w.Label;
             label.FontSize = 11.8;
             label.Foreground = ThemePalette.B(_pal.IsLight ? Color.FromRgb(71, 85, 105) : Color.FromRgb(148, 163, 184));
-            label.HorizontalAlignment = HorizontalAlignment.Left;
-            top.Children.Add(label);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            leftGroup.Children.Add(label);
+
+            if (!string.IsNullOrEmpty(pacingChipText))
+            {
+                Border chip = new Border();
+                chip.Background = ThemePalette.B(pacingBg);
+                chip.CornerRadius = new CornerRadius(5);
+                chip.Padding = new Thickness(5, 0.5, 5, 1);
+                chip.Margin = new Thickness(5, 0, 0, 0);
+                chip.VerticalAlignment = VerticalAlignment.Center;
+                TextBlock ct = MakeText(pacingChipText, UiFonts.Main, 9.4, FontWeights.Medium, pacingFg);
+                chip.Child = ct;
+                leftGroup.Children.Add(chip);
+            }
+            top.Children.Add(leftGroup);
 
             double pct = w.GetDisplayPercent(showRemaining);
             TextBlock right = new TextBlock();
@@ -899,26 +1181,57 @@ namespace AIQuotaBar
             sp.Children.Add(top);
 
             Grid barHost = new Grid();
-            barHost.Height = 6;
-            barHost.Margin = new Thickness(0, 5, 0, 0);
+            barHost.Height = 10;
+            barHost.Margin = new Thickness(0, 3, 0, 0);
+            if (!string.IsNullOrEmpty(pacingTooltip)) barHost.ToolTip = pacingTooltip;
 
             Border track = new Border();
+            track.Height = 6;
+            track.VerticalAlignment = VerticalAlignment.Center;
             track.CornerRadius = new CornerRadius(3);
             track.Background = ThemePalette.B(_pal.IsLight ? Color.FromRgb(235, 239, 247) : Color.FromRgb(50, 56, 72));
 
             Border fill = new Border();
+            fill.Height = 6;
+            fill.VerticalAlignment = VerticalAlignment.Center;
             fill.CornerRadius = new CornerRadius(3);
             fill.Background = ThemePalette.B(barColor);
             fill.HorizontalAlignment = HorizontalAlignment.Left;
             fill.Width = 0;
 
+            barHost.Children.Add(track);
+            barHost.Children.Add(fill);
+
+            Border tick = null;
+            if (hasPacing)
+            {
+                tick = new Border();
+                tick.Width = 3;
+                tick.Height = 10;
+                tick.CornerRadius = new CornerRadius(1.5);
+                tick.HorizontalAlignment = HorizontalAlignment.Left;
+                tick.VerticalAlignment = VerticalAlignment.Center;
+                tick.Background = ThemePalette.B(_pal.IsLight ? Color.FromRgb(51, 65, 85) : Color.FromRgb(241, 245, 249));
+                tick.BorderBrush = ThemePalette.B(_pal.IsLight ? Colors.White : Color.FromRgb(35, 39, 51));
+                tick.BorderThickness = new Thickness(0.7);
+                tick.Opacity = 0.82;
+                barHost.Children.Add(tick);
+            }
+
             barHost.SizeChanged += delegate(object s, SizeChangedEventArgs e)
             {
                 double avail = e.NewSize.Width;
-                if (avail > 0) fill.Width = pct > 0.3 ? Math.Max(6.0, avail * pct / 100.0) : 0.0;
+                if (avail > 0)
+                {
+                    fill.Width = pct > 0.3 ? Math.Max(6.0, avail * pct / 100.0) : 0.0;
+                    if (tick != null)
+                    {
+                        double x = Math.Max(1.0, Math.Min(avail - 4.0, avail * pacingMarkerFrac - 1.5));
+                        tick.Margin = new Thickness(x, 0, 0, 0);
+                    }
+                }
             };
-            barHost.Children.Add(track);
-            barHost.Children.Add(fill);
+
             sp.Children.Add(barHost);
             return sp;
         }

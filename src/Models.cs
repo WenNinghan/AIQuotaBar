@@ -142,6 +142,7 @@ namespace AIQuotaBar
         public ProviderQuota Codex { get; set; }
         public ProviderQuota Antigravity { get; set; }
         public ProviderQuota Claude { get; set; }
+        public GlobalAnalytics Analytics { get; set; }
         public long LastUpdatedUnix { get; set; }
 
         public QuotaSnapshot()
@@ -149,6 +150,7 @@ namespace AIQuotaBar
             Codex = CreateDefaultCodex();
             Antigravity = CreateDefaultAntigravity();
             Claude = CreateDefaultClaude();
+            Analytics = new GlobalAnalytics();
         }
 
         public static ProviderQuota CreateDefaultCodex()
@@ -282,6 +284,7 @@ namespace AIQuotaBar
                         if (snap.Codex == null) snap.Codex = QuotaSnapshot.CreateDefaultCodex();
                         if (snap.Antigravity == null) snap.Antigravity = QuotaSnapshot.CreateDefaultAntigravity();
                         if (snap.Claude == null) snap.Claude = QuotaSnapshot.CreateDefaultClaude();
+                        if (snap.Analytics == null) snap.Analytics = new GlobalAnalytics();
                         if (snap.Codex.HasData) snap.Codex.IsCached = true;
                         if (snap.Antigravity.HasData) snap.Antigravity.IsCached = true;
                         if (snap.Claude.HasData) snap.Claude.IsCached = true;

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -33,11 +32,15 @@ namespace AIQuotaBar
     public class PricingConfig
     {
         public string Note { get; set; }
+        public double CodexMonthlyPlanUsd { get; set; }
+        public double AntigravityMonthlyPlanUsd { get; set; }
         public List<ModelPriceRule> Rules { get; set; }
 
         public PricingConfig()
         {
-            Note = "USD per 1M tokens. First matching Pattern (case-insensitive substring) is used.";
+            Note = "USD per 1M tokens & monthly subscription fee for 30-day ROI calculation.";
+            CodexMonthlyPlanUsd = 200.0;
+            AntigravityMonthlyPlanUsd = 20.0;
             Rules = new List<ModelPriceRule>();
         }
 
@@ -119,6 +122,12 @@ namespace AIQuotaBar
                     PricingConfig loaded = ser.Deserialize<PricingConfig>(json);
                     if (loaded != null && loaded.Rules != null && loaded.Rules.Count > 0)
                     {
+                        if (loaded.CodexMonthlyPlanUsd <= 0.0 && json.IndexOf("CodexMonthlyPlanUsd", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            loaded.CodexMonthlyPlanUsd = 200.0;
+                            loaded.AntigravityMonthlyPlanUsd = 20.0;
+                            SaveFormatted(loaded);
+                        }
                         return loaded;
                     }
                 }
@@ -136,7 +145,9 @@ namespace AIQuotaBar
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("{");
-            sb.AppendLine("  \"Note\": \"USD per 1M tokens. First matching Pattern (case-insensitive substring) is used.\",");
+            sb.AppendLine("  \"Note\": \"USD per 1M tokens & monthly subscription fee for 30-day ROI calculation.\",");
+            sb.AppendFormat(CultureInfo.InvariantCulture, "  \"CodexMonthlyPlanUsd\": {0:0.##},\r\n", cfg.CodexMonthlyPlanUsd);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "  \"AntigravityMonthlyPlanUsd\": {0:0.##},\r\n", cfg.AntigravityMonthlyPlanUsd);
             sb.AppendLine("  \"Rules\": [");
             for (int i = 0; i < cfg.Rules.Count; i++)
             {
@@ -151,6 +162,51 @@ namespace AIQuotaBar
             sb.AppendLine("  ]");
             sb.AppendLine("}");
             File.WriteAllText(PricingFilePath, sb.ToString(), new UTF8Encoding(false));
+        }
+    }
+
+    public class DailySpendPoint
+    {
+        public string DateLabel { get; set; }
+        public double CostUsd { get; set; }
+        public long TotalTokens { get; set; }
+
+        public DailySpendPoint()
+        {
+            DateLabel = "";
+        }
+    }
+
+    public class SessionBurner
+    {
+        public string ProviderId { get; set; }
+        public string Title { get; set; }
+        public long TotalTokens { get; set; }
+        public double EquivalentCostUsd { get; set; }
+        public long MaxContextTokens { get; set; }
+        public bool HasContextBloat { get; set; }
+        public int TurnCount { get; set; }
+
+        public SessionBurner()
+        {
+            ProviderId = "antigravity";
+            Title = "";
+        }
+    }
+
+    public class GlobalAnalytics
+    {
+        public long Rolling30dTokens { get; set; }
+        public double Rolling30dCostUsd { get; set; }
+        public double MonthlyPlanTotalUsd { get; set; }
+        public double RoiMultiplier { get; set; }
+        public List<DailySpendPoint> Daily7d { get; set; }
+        public List<SessionBurner> TopBurners7d { get; set; }
+
+        public GlobalAnalytics()
+        {
+            Daily7d = new List<DailySpendPoint>();
+            TopBurners7d = new List<SessionBurner>();
         }
     }
 
@@ -270,26 +326,35 @@ namespace AIQuotaBar
             public long UncachedIn;
             public long CacheRead;
             public long Output;
-            public double ObservedUsedPct; // >= 0 when rate_limits present on Codex turn
+            public double ObservedUsedPct;
             public long ObservedResetUnix;
         }
 
-        private class CachedFileTurns
+        private class CachedFileData
         {
             public long LastWriteTicks;
             public long FileLength;
+            public string Title;
             public List<TurnEntry> Turns;
         }
 
+        private class CycleBucket
+        {
+            public double MinPct = 999.0;
+            public double MaxPct = -1.0;
+            public double CostUsd = 0.0;
+        }
+
         private static readonly object CacheLock = new object();
-        private static readonly Dictionary<string, CachedFileTurns> FileCache =
-            new Dictionary<string, CachedFileTurns>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, CachedFileData> FileCache =
+            new Dictionary<string, CachedFileData>(StringComparer.OrdinalIgnoreCase);
 
         private static readonly Regex RxCreatedAt = new Regex("\"created_at\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.Compiled);
         private static readonly Regex RxModel = new Regex("\"model\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.Compiled);
         private static readonly Regex RxInTok = new Regex("\"input_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
         private static readonly Regex RxCacheRead = new Regex("\"cache_read_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
         private static readonly Regex RxOutTok = new Regex("\"output_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
+        private static readonly Regex RxUuid = new Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", RegexOptions.Compiled);
 
         public static void EnrichSnapshot(QuotaSnapshot snap, string configuredCodexHome)
         {
@@ -299,18 +364,63 @@ namespace AIQuotaBar
                 PricingConfig pricing = PricingConfig.LoadOrCreate();
                 long now = TimeFormatter.NowUnix();
 
+                // Prepare 7-day daily buckets (local calendar days, index 0 = 6 days ago, index 6 = today)
+                DateTime todayLocal = DateTime.Now.Date;
+                DateTime day0Local = todayLocal.AddDays(-6);
+                List<DailySpendPoint> daily7d = new List<DailySpendPoint>();
+                for (int d = 0; d < 7; d++)
+                {
+                    DailySpendPoint pt = new DailySpendPoint();
+                    pt.DateLabel = day0Local.AddDays(d).ToString("MM/dd", CultureInfo.InvariantCulture);
+                    daily7d.Add(pt);
+                }
+
+                long rolling30dStart = now - 30L * 86400L;
+                long rolling7dStart = now - 7L * 86400L;
+                long monthTokens = 0L;
+                double monthCost = 0.0;
+                List<SessionBurner> allBurners = new List<SessionBurner>();
+
                 // 1. Codex
                 if (snap.Codex != null && snap.Codex.HasData)
                 {
-                    snap.Codex.UsageStats = ScanCodex(configuredCodexHome, snap.Codex, pricing, now);
+                    snap.Codex.UsageStats = ScanCodex(
+                        configuredCodexHome, snap.Codex, pricing, now,
+                        rolling30dStart, rolling7dStart, day0Local,
+                        daily7d, allBurners, ref monthTokens, ref monthCost);
                 }
 
-                // 2. Antigravity (Gemini + Claude pools in one pass over brain transcripts)
+                // 2. Antigravity (Gemini + Claude pools)
                 ProviderUsageStats gemStats;
                 ProviderUsageStats claudeStats;
-                ScanAntigravity(snap.Antigravity, snap.Claude, pricing, now, out gemStats, out claudeStats);
+                ScanAntigravity(
+                    snap.Antigravity, snap.Claude, pricing, now,
+                    rolling30dStart, rolling7dStart, day0Local,
+                    daily7d, allBurners, ref monthTokens, ref monthCost,
+                    out gemStats, out claudeStats);
                 if (snap.Antigravity != null) snap.Antigravity.UsageStats = gemStats;
                 if (snap.Claude != null) snap.Claude.UsageStats = claudeStats;
+
+                // Sort Top 3 Burners by EquivalentCostUsd descending
+                allBurners.Sort(delegate(SessionBurner a, SessionBurner b)
+                {
+                    return b.EquivalentCostUsd.CompareTo(a.EquivalentCostUsd);
+                });
+                List<SessionBurner> top3 = new List<SessionBurner>();
+                for (int i = 0; i < Math.Min(3, allBurners.Count); i++)
+                {
+                    top3.Add(allBurners[i]);
+                }
+
+                double planTotal = Math.Max(1.0, pricing.CodexMonthlyPlanUsd + pricing.AntigravityMonthlyPlanUsd);
+                GlobalAnalytics ga = new GlobalAnalytics();
+                ga.Rolling30dTokens = monthTokens;
+                ga.Rolling30dCostUsd = monthCost;
+                ga.MonthlyPlanTotalUsd = planTotal;
+                ga.RoiMultiplier = monthCost / planTotal;
+                ga.Daily7d = daily7d;
+                ga.TopBurners7d = top3;
+                snap.Analytics = ga;
             }
             catch
             {
@@ -328,18 +438,83 @@ namespace AIQuotaBar
             return nowUnix - defaultDurationSec;
         }
 
-        private class CycleBucket
+        private static void RecordDailyAnd30d(
+            long unixSec, long totTokens, double cost,
+            long rolling30dStart, DateTime day0Local,
+            List<DailySpendPoint> daily7d,
+            ref long monthTokens, ref double monthCost)
         {
-            public double MinPct = 999.0;
-            public double MaxPct = -1.0;
-            public double CostUsd = 0.0;
+            if (unixSec >= rolling30dStart)
+            {
+                monthTokens += totTokens;
+                monthCost += cost;
+            }
+            DateTime localDay = TimeFormatter.FromUnixSecondsLocal(unixSec).Date;
+            int idx = (int)(localDay - day0Local).TotalDays;
+            if (idx >= 0 && idx < 7)
+            {
+                daily7d[idx].CostUsd += cost;
+                daily7d[idx].TotalTokens += totTokens;
+            }
+        }
+
+        private static Dictionary<string, string> LoadCodexTitles(string configuredCodexHome)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            List<string> sessionDirs = CodexProvider.GetCandidateSessionDirs(configuredCodexHome);
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            for (int i = 0; i < sessionDirs.Count; i++)
+            {
+                try
+                {
+                    DirectoryInfo parent = Directory.GetParent(sessionDirs[i]);
+                    if (parent == null) continue;
+                    string idxPath = Path.Combine(parent.FullName, "session_index.jsonl");
+                    if (!File.Exists(idxPath)) continue;
+                    using (FileStream fs = new FileStream(idxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        string line;
+                        while ((line = sr.ReadLine()) != null)
+                        {
+                            if (line.Length < 10) continue;
+                            try
+                            {
+                                Dictionary<string, object> obj = ser.DeserializeObject(line) as Dictionary<string, object>;
+                                if (obj == null) continue;
+                                object idObj, nameObj;
+                                if (obj.TryGetValue("id", out idObj) && obj.TryGetValue("thread_name", out nameObj) && idObj != null && nameObj != null)
+                                {
+                                    string id = idObj.ToString().Trim();
+                                    string name = CleanTitle(nameObj.ToString());
+                                    if (id.Length > 0 && name.Length > 0) map[id] = name;
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return map;
         }
 
         private static ProviderUsageStats ScanCodex(
             string configuredCodexHome,
             ProviderQuota codex,
             PricingConfig pricing,
-            long nowUnix)
+            long nowUnix,
+            long rolling30dStart,
+            long rolling7dStart,
+            DateTime day0Local,
+            List<DailySpendPoint> daily7d,
+            List<SessionBurner> allBurners,
+            ref long monthTokens,
+            ref double monthCost)
         {
             ProviderUsageStats res = new ProviderUsageStats();
             QuotaWindow w7 = (codex.SecondaryWindow != null && codex.SecondaryWindow.WindowMinutes >= 9000)
@@ -351,8 +526,7 @@ namespace AIQuotaBar
 
             long start7 = ComputeWindowStart(w7, 7L * 86400L, nowUnix);
             long start5 = w5 != null ? ComputeWindowStart(w5, 5L * 3600L, nowUnix) : 0L;
-            // Look back 21 days so delta calibration has full recent cycles even when current cycle started on another device
-            DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(nowUnix - 21L * 86400L).ToUniversalTime();
+            DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(rolling30dStart - 3600L).ToUniversalTime();
 
             WindowUsageStats s7 = new WindowUsageStats();
             WindowUsageStats s5 = w5 != null ? new WindowUsageStats() : null;
@@ -361,6 +535,7 @@ namespace AIQuotaBar
             double curMinPct = 999.0;
             double curMaxPct = -1.0;
 
+            Dictionary<string, string> titles = LoadCodexTitles(configuredCodexHome);
             List<string> dirs = CodexProvider.GetCandidateSessionDirs(configuredCodexHome);
             List<FileInfo> files = new List<FileInfo>();
             for (int i = 0; i < dirs.Count; i++)
@@ -368,17 +543,28 @@ namespace AIQuotaBar
                 CollectRecentJsonl(dirs[i], cutoffUtc, files);
             }
 
+            long cal21dStart = nowUnix - 21L * 86400L;
+
             for (int i = 0; i < files.Count; i++)
             {
-                List<TurnEntry> turns = GetOrParseCodexFile(files[i]);
+                CachedFileData cfd = GetOrParseCodexFile(files[i]);
+                List<TurnEntry> turns = cfd.Turns;
+                long sess7dTokens = 0L;
+                double sess7dCost = 0.0;
+                long sessMaxCtx = 0L;
+                int sess7dTurns = 0;
+
                 for (int t = 0; t < turns.Count; t++)
                 {
                     TurnEntry e = turns[t];
                     if (e.UnixSec > nowUnix + 60) continue;
                     ModelPriceRule rule = pricing.Match(e.Model, "codex");
                     double cost = ComputeCost(e, rule);
+                    long tot = e.UncachedIn + e.CacheRead + e.Output;
 
-                    if (e.ObservedResetUnix > 0 && e.ObservedUsedPct >= 0.0)
+                    RecordDailyAnd30d(e.UnixSec, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
+
+                    if (e.UnixSec >= cal21dStart && e.ObservedResetUnix > 0 && e.ObservedUsedPct >= 0.0)
                     {
                         long key = (long)(Math.Round(e.ObservedResetUnix / 600.0) * 600.0);
                         CycleBucket cb;
@@ -390,6 +576,15 @@ namespace AIQuotaBar
                         if (e.ObservedUsedPct < cb.MinPct) cb.MinPct = e.ObservedUsedPct;
                         if (e.ObservedUsedPct > cb.MaxPct) cb.MaxPct = e.ObservedUsedPct;
                         cb.CostUsd += cost;
+                    }
+
+                    if (e.UnixSec >= rolling7dStart)
+                    {
+                        sess7dTokens += tot;
+                        sess7dCost += cost;
+                        sess7dTurns++;
+                        long ctx = e.UncachedIn + e.CacheRead;
+                        if (ctx > sessMaxCtx) sessMaxCtx = ctx;
                     }
 
                     if (e.UnixSec >= start7)
@@ -406,13 +601,26 @@ namespace AIQuotaBar
                         Accumulate(s5, e, cost);
                     }
                 }
+
+                if (sess7dCost > 0.05)
+                {
+                    string title = ResolveCodexFileTitle(files[i].Name, titles);
+                    SessionBurner sb = new SessionBurner();
+                    sb.ProviderId = "codex";
+                    sb.Title = title;
+                    sb.TotalTokens = sess7dTokens;
+                    sb.EquivalentCostUsd = sess7dCost;
+                    sb.MaxContextTokens = sessMaxCtx;
+                    sb.HasContextBloat = sessMaxCtx >= 120000L;
+                    sb.TurnCount = sess7dTurns;
+                    allBurners.Add(sb);
+                }
             }
 
             double used7 = w7 != null ? w7.UsedPercent : 0.0;
             s7.TotalTokens = s7.UncachedInputTokens + s7.CacheReadTokens + s7.OutputTokens;
             s7.UsedPercent = used7;
 
-            // Smart Codex calibration: never divide a tiny partial local delta by total multi-device used_percent!
             double curDelta = (curMaxPct >= curMinPct && curMinPct < 900.0) ? (curMaxPct - curMinPct) : 0.0;
             if (curMinPct <= 2.0 && used7 >= 5.0 && s7.EquivalentCostUsd > 0.01)
             {
@@ -428,7 +636,6 @@ namespace AIQuotaBar
             }
             else
             {
-                // Fallback to delta-weighted calibration across recent 21-day local Codex cycles
                 double sumDelta = 0.0;
                 double sumCost = 0.0;
                 foreach (KeyValuePair<long, CycleBucket> kv in cycleBuckets)
@@ -472,11 +679,33 @@ namespace AIQuotaBar
             return res;
         }
 
+        private static string ResolveCodexFileTitle(string fileName, Dictionary<string, string> titles)
+        {
+            MatchCollection ms = RxUuid.Matches(fileName);
+            for (int i = ms.Count - 1; i >= 0; i--)
+            {
+                string id = ms[i].Value;
+                string name;
+                if (titles.TryGetValue(id, out name) && !string.IsNullOrEmpty(name))
+                {
+                    return name;
+                }
+            }
+            return "Codex 对话";
+        }
+
         private static void ScanAntigravity(
             ProviderQuota gemini,
             ProviderQuota claude,
             PricingConfig pricing,
             long nowUnix,
+            long rolling30dStart,
+            long rolling7dStart,
+            DateTime day0Local,
+            List<DailySpendPoint> daily7d,
+            List<SessionBurner> allBurners,
+            ref long monthTokens,
+            ref double monthCost,
             out ProviderUsageStats outGemini,
             out ProviderUsageStats outClaude)
         {
@@ -493,7 +722,7 @@ namespace AIQuotaBar
             long c7Start = ComputeWindowStart(c7w, 7L * 86400L, nowUnix);
             long c5Start = ComputeWindowStart(c5w, 5L * 3600L, nowUnix);
 
-            long earliest = Math.Min(g7Start, c7Start);
+            long earliest = Math.Min(rolling30dStart, Math.Min(g7Start, c7Start));
             DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(earliest - 3600L).ToUniversalTime();
 
             WindowUsageStats g7 = new WindowUsageStats();
@@ -526,7 +755,16 @@ namespace AIQuotaBar
                     FileInfo fi = new FileInfo(trPath);
                     if (fi.LastWriteTimeUtc < cutoffUtc) continue;
 
-                    List<TurnEntry> turns = GetOrParseAntigravityFile(fi);
+                    CachedFileData cfd = GetOrParseAntigravityFile(fi);
+                    List<TurnEntry> turns = cfd.Turns;
+
+                    long convGemTokens = 0L;
+                    double convGemCost = 0.0;
+                    long convClaudeTokens = 0L;
+                    double convClaudeCost = 0.0;
+                    long convMaxCtx = 0L;
+                    int convTurns7d = 0;
+
                     for (int t = 0; t < turns.Count; t++)
                     {
                         TurnEntry e = turns[t];
@@ -535,6 +773,18 @@ namespace AIQuotaBar
                         bool isClaude = lower.Contains("claude");
                         ModelPriceRule rule = pricing.Match(e.Model, isClaude ? "claude" : "gemini");
                         double cost = ComputeCost(e, rule);
+                        long tot = e.UncachedIn + e.CacheRead + e.Output;
+
+                        RecordDailyAnd30d(e.UnixSec, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
+
+                        if (e.UnixSec >= rolling7dStart)
+                        {
+                            if (isClaude) { convClaudeTokens += tot; convClaudeCost += cost; }
+                            else { convGemTokens += tot; convGemCost += cost; }
+                            convTurns7d++;
+                            long ctx = e.UncachedIn + e.CacheRead;
+                            if (ctx > convMaxCtx) convMaxCtx = ctx;
+                        }
 
                         if (isClaude)
                         {
@@ -546,6 +796,20 @@ namespace AIQuotaBar
                             if (e.UnixSec >= g7Start) Accumulate(g7, e, cost);
                             if (e.UnixSec >= g5Start) Accumulate(g5, e, cost);
                         }
+                    }
+
+                    double totalConvCost = convGemCost + convClaudeCost;
+                    if (totalConvCost > 0.05)
+                    {
+                        SessionBurner sb = new SessionBurner();
+                        sb.ProviderId = (convClaudeCost > convGemCost) ? "claude" : "antigravity";
+                        sb.Title = string.IsNullOrEmpty(cfd.Title) ? "Antigravity 对话" : cfd.Title;
+                        sb.TotalTokens = convGemTokens + convClaudeTokens;
+                        sb.EquivalentCostUsd = totalConvCost;
+                        sb.MaxContextTokens = convMaxCtx;
+                        sb.HasContextBloat = convMaxCtx >= 120000L;
+                        sb.TurnCount = convTurns7d;
+                        allBurners.Add(sb);
                     }
                 }
             }
@@ -611,7 +875,7 @@ namespace AIQuotaBar
             }
         }
 
-        private static List<TurnEntry> GetOrParseAntigravityFile(FileInfo fi)
+        private static CachedFileData GetOrParseAntigravityFile(FileInfo fi)
         {
             string key = fi.FullName;
             long ticks = fi.LastWriteTimeUtc.Ticks;
@@ -619,22 +883,44 @@ namespace AIQuotaBar
 
             lock (CacheLock)
             {
-                CachedFileTurns hit;
+                CachedFileData hit;
                 if (FileCache.TryGetValue(key, out hit) && hit.LastWriteTicks == ticks && hit.FileLength == len)
                 {
-                    return hit.Turns;
+                    return hit;
                 }
             }
 
             List<TurnEntry> list = new List<TurnEntry>();
+            string title = "";
             try
             {
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                ser.MaxJsonLength = 8 * 1024 * 1024;
+
                 using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                 {
                     string line;
+                    int lineIdx = 0;
                     while ((line = sr.ReadLine()) != null)
                     {
+                        lineIdx++;
+                        if (title.Length == 0 && lineIdx <= 5 && line.IndexOf("\"USER_INPUT\"", StringComparison.Ordinal) >= 0)
+                        {
+                            try
+                            {
+                                Dictionary<string, object> obj = ser.DeserializeObject(line) as Dictionary<string, object>;
+                                object cObj;
+                                if (obj != null && obj.TryGetValue("content", out cObj) && cObj != null)
+                                {
+                                    title = CleanTitle(cObj.ToString());
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+
                         if (line.IndexOf("\"input_tokens\"", StringComparison.Ordinal) < 0) continue;
 
                         Match mTime = RxCreatedAt.Match(line);
@@ -660,10 +946,10 @@ namespace AIQuotaBar
                         TurnEntry te = new TurnEntry();
                         te.UnixSec = TimeFormatter.ToUnixSeconds(parsed);
                         te.Model = mModel.Groups[1].Value;
-                        // In Antigravity transcript.jsonl, input_tokens is uncached new input (exclusive of cache_read_tokens)
                         te.UncachedIn = inTok;
                         te.CacheRead = caTok;
                         te.Output = outTok;
+                        te.ObservedUsedPct = -1.0;
                         list.Add(te);
                     }
                 }
@@ -672,14 +958,21 @@ namespace AIQuotaBar
             {
             }
 
+            CachedFileData data = new CachedFileData
+            {
+                LastWriteTicks = ticks,
+                FileLength = len,
+                Title = title,
+                Turns = list
+            };
             lock (CacheLock)
             {
-                FileCache[key] = new CachedFileTurns { LastWriteTicks = ticks, FileLength = len, Turns = list };
+                FileCache[key] = data;
             }
-            return list;
+            return data;
         }
 
-        private static List<TurnEntry> GetOrParseCodexFile(FileInfo fi)
+        private static CachedFileData GetOrParseCodexFile(FileInfo fi)
         {
             string key = fi.FullName;
             long ticks = fi.LastWriteTimeUtc.Ticks;
@@ -687,10 +980,10 @@ namespace AIQuotaBar
 
             lock (CacheLock)
             {
-                CachedFileTurns hit;
+                CachedFileData hit;
                 if (FileCache.TryGetValue(key, out hit) && hit.LastWriteTicks == ticks && hit.FileLength == len)
                 {
-                    return hit.Turns;
+                    return hit;
                 }
             }
 
@@ -783,7 +1076,6 @@ namespace AIQuotaBar
                                 if (CodexProvider.TryGetDouble(rlPrim, "resets_at", out rsVal)) obsReset = (long)Math.Round(rsVal);
                             }
 
-                            // In Codex, input_tokens includes cached_input_tokens
                             TurnEntry te = new TurnEntry();
                             te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
                             te.Model = sessionModel;
@@ -804,11 +1096,31 @@ namespace AIQuotaBar
             {
             }
 
+            CachedFileData data = new CachedFileData
+            {
+                LastWriteTicks = ticks,
+                FileLength = len,
+                Title = "",
+                Turns = list
+            };
             lock (CacheLock)
             {
-                FileCache[key] = new CachedFileTurns { LastWriteTicks = ticks, FileLength = len, Turns = list };
+                FileCache[key] = data;
             }
-            return list;
+            return data;
+        }
+
+        private static string CleanTitle(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Replace("<USER_REQUEST>", "").Replace("</USER_REQUEST>", "");
+            s = s.Replace("\r", " ").Replace("\n", " ").Trim();
+            // Strip leading UUID or bracketed system prefixes if subagent
+            s = RxUuid.Replace(s, "").Trim();
+            while (s.Contains("  ")) s = s.Replace("  ", " ");
+            s = s.Trim(':', '-', ' ', '\t', '"', '\'');
+            if (s.Length > 22) s = s.Substring(0, 21) + "…";
+            return s;
         }
 
         private static long MatchLong(Regex rx, string line)

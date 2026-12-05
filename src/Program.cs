@@ -444,6 +444,55 @@ namespace AIQuotaBar
                 4200000L, 38600000L, 620000L, 55.8, 93.2,
                 920000L, 8400000L, 135000L, 12.2, 25.8, true);
 
+            GlobalAnalytics ga = new GlobalAnalytics();
+            ga.Rolling30dTokens = 1680000000L;
+            ga.Rolling30dCostUsd = 584.0;
+            ga.MonthlyPlanTotalUsd = 220.0;
+            ga.RoiMultiplier = 584.0 / 220.0;
+            double[] demoDaily = new double[] { 42.5, 68.0, 31.2, 86.4, 54.8, 92.1, 48.6 };
+            long[] demoToks = new long[] { 140000000L, 210000000L, 98000000L, 285000000L, 175000000L, 310000000L, 162000000L };
+            DateTime d0 = DateTime.Now.Date.AddDays(-6);
+            for (int i = 0; i < 7; i++)
+            {
+                ga.Daily7d.Add(new DailySpendPoint
+                {
+                    DateLabel = d0.AddDays(i).ToString("MM/dd", System.Globalization.CultureInfo.InvariantCulture),
+                    CostUsd = demoDaily[i],
+                    TotalTokens = demoToks[i]
+                });
+            }
+            ga.TopBurners7d.Add(new SessionBurner
+            {
+                ProviderId = "antigravity",
+                Title = "科研绘图与自动实验重构",
+                TotalTokens = 214500000L,
+                EquivalentCostUsd = 58.4,
+                MaxContextTokens = 168000L,
+                HasContextBloat = true,
+                TurnCount = 412
+            });
+            ga.TopBurners7d.Add(new SessionBurner
+            {
+                ProviderId = "codex",
+                Title = "前端工程化与单测补全",
+                TotalTokens = 112000000L,
+                EquivalentCostUsd = 41.2,
+                MaxContextTokens = 94000L,
+                HasContextBloat = false,
+                TurnCount = 138
+            });
+            ga.TopBurners7d.Add(new SessionBurner
+            {
+                ProviderId = "claude",
+                Title = "系统架构深度评审与调试",
+                TotalTokens = 28600000L,
+                EquivalentCostUsd = 34.6,
+                MaxContextTokens = 142000L,
+                HasContextBloat = true,
+                TurnCount = 52
+            });
+            snap.Analytics = ga;
+
             return snap;
         }
 
