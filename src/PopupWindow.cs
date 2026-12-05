@@ -624,15 +624,24 @@ namespace AIQuotaBar
                 if (w5.HasEstimate)
                 {
                     TextBlock r5 = new TextBlock();
+                    r5.TextWrapping = TextWrapping.Wrap;
                     r5.Inlines.Add(MakeRun("5h 窗口 ", UiFonts.Main, 10.0, FontWeights.Normal, subFg));
                     r5.Inlines.Add(MakeRun("~" + TokenFormatter.FormatUsd(w5.EstimatedCapUsd), UiFonts.Numeric, 11.0, FontWeights.SemiBold, heroFg));
                     s2.Children.Add(r5);
                 }
+                else if (w5.UsedPercent <= 0.05)
+                {
+                    TextBlock r5Full = MakeText("5h 窗口已满额", UiFonts.Main, 9.9, FontWeights.Normal, subFg);
+                    r5Full.TextWrapping = TextWrapping.Wrap;
+                    s2.Children.Add(r5Full);
+                }
                 else
                 {
-                    s2.Children.Add(MakeText(
-                        string.Format("5h 实耗 {0}（<5% 暂不反推）", TokenFormatter.FormatTokens(w5.TotalTokens)),
-                        UiFonts.Main, 9.8, FontWeights.Normal, subFg));
+                    TextBlock r5Low = MakeText(
+                        string.Format("5h 实耗 {0} (待积累)", TokenFormatter.FormatTokens(w5.TotalTokens)),
+                        UiFonts.Main, 9.8, FontWeights.Normal, subFg);
+                    r5Low.TextWrapping = TextWrapping.Wrap;
+                    s2.Children.Add(r5Low);
                 }
             }
             else
@@ -640,11 +649,15 @@ namespace AIQuotaBar
                 s2.Children.Add(MakeText("仅 7 天滚动周期", UiFonts.Main, 10.0, FontWeights.Normal, subFg));
             }
 
-            if (w7 != null && w7.UsedPercent > 0.1)
+            string noteStr = (w7 != null && !string.IsNullOrEmpty(w7.EstimateNote))
+                ? w7.EstimateNote
+                : ((w7 != null && w7.UsedPercent > 0.1)
+                    ? string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", w7.UsedPercent)
+                    : "");
+            if (!string.IsNullOrEmpty(noteStr))
             {
-                TextBlock ratioTb = MakeText(
-                    string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", w7.UsedPercent),
-                    UiFonts.Main, 9.8, FontWeights.Normal, subFg);
+                TextBlock ratioTb = MakeText(noteStr, UiFonts.Main, 9.8, FontWeights.Normal, subFg);
+                ratioTb.TextWrapping = TextWrapping.Wrap;
                 ratioTb.Margin = new Thickness(0, 1, 0, 0);
                 s2.Children.Add(ratioTb);
             }

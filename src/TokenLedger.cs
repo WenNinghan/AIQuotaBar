@@ -164,7 +164,13 @@ namespace AIQuotaBar
         public double UsedPercent { get; set; }
         public double EstimatedCapUsd { get; set; }
         public bool HasEstimate { get; set; }
+        public string EstimateNote { get; set; }
         public int TurnCount { get; set; }
+
+        public WindowUsageStats()
+        {
+            EstimateNote = "";
+        }
 
         public double GetCacheHitPercent()
         {
@@ -181,11 +187,13 @@ namespace AIQuotaBar
             {
                 EstimatedCapUsd = EquivalentCostUsd / (usedPercent / 100.0);
                 HasEstimate = true;
+                EstimateNote = string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", usedPercent);
             }
             else
             {
                 EstimatedCapUsd = 0.0;
                 HasEstimate = false;
+                EstimateNote = "";
             }
         }
 
@@ -200,6 +208,7 @@ namespace AIQuotaBar
             c.UsedPercent = UsedPercent;
             c.EstimatedCapUsd = EstimatedCapUsd;
             c.HasEstimate = HasEstimate;
+            c.EstimateNote = EstimateNote;
             c.TurnCount = TurnCount;
             return c;
         }
@@ -261,6 +270,8 @@ namespace AIQuotaBar
             public long UncachedIn;
             public long CacheRead;
             public long Output;
+            public double ObservedUsedPct; // >= 0 when rate_limits present on Codex turn
+            public long ObservedResetUnix;
         }
 
         private class CachedFileTurns
@@ -317,6 +328,13 @@ namespace AIQuotaBar
             return nowUnix - defaultDurationSec;
         }
 
+        private class CycleBucket
+        {
+            public double MinPct = 999.0;
+            public double MaxPct = -1.0;
+            public double CostUsd = 0.0;
+        }
+
         private static ProviderUsageStats ScanCodex(
             string configuredCodexHome,
             ProviderQuota codex,
@@ -333,10 +351,15 @@ namespace AIQuotaBar
 
             long start7 = ComputeWindowStart(w7, 7L * 86400L, nowUnix);
             long start5 = w5 != null ? ComputeWindowStart(w5, 5L * 3600L, nowUnix) : 0L;
-            DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(start7 - 3600L).ToUniversalTime();
+            // Look back 21 days so delta calibration has full recent cycles even when current cycle started on another device
+            DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(nowUnix - 21L * 86400L).ToUniversalTime();
 
             WindowUsageStats s7 = new WindowUsageStats();
             WindowUsageStats s5 = w5 != null ? new WindowUsageStats() : null;
+
+            Dictionary<long, CycleBucket> cycleBuckets = new Dictionary<long, CycleBucket>();
+            double curMinPct = 999.0;
+            double curMaxPct = -1.0;
 
             List<string> dirs = CodexProvider.GetCandidateSessionDirs(configuredCodexHome);
             List<FileInfo> files = new List<FileInfo>();
@@ -355,9 +378,28 @@ namespace AIQuotaBar
                     ModelPriceRule rule = pricing.Match(e.Model, "codex");
                     double cost = ComputeCost(e, rule);
 
+                    if (e.ObservedResetUnix > 0 && e.ObservedUsedPct >= 0.0)
+                    {
+                        long key = (long)(Math.Round(e.ObservedResetUnix / 600.0) * 600.0);
+                        CycleBucket cb;
+                        if (!cycleBuckets.TryGetValue(key, out cb))
+                        {
+                            cb = new CycleBucket();
+                            cycleBuckets[key] = cb;
+                        }
+                        if (e.ObservedUsedPct < cb.MinPct) cb.MinPct = e.ObservedUsedPct;
+                        if (e.ObservedUsedPct > cb.MaxPct) cb.MaxPct = e.ObservedUsedPct;
+                        cb.CostUsd += cost;
+                    }
+
                     if (e.UnixSec >= start7)
                     {
                         Accumulate(s7, e, cost);
+                        if (e.ObservedUsedPct >= 0.0)
+                        {
+                            if (e.ObservedUsedPct < curMinPct) curMinPct = e.ObservedUsedPct;
+                            if (e.ObservedUsedPct > curMaxPct) curMaxPct = e.ObservedUsedPct;
+                        }
                     }
                     if (s5 != null && e.UnixSec >= start5)
                     {
@@ -366,14 +408,67 @@ namespace AIQuotaBar
                 }
             }
 
-            s7.FinalizeEstimate(w7 != null ? w7.UsedPercent : 0.0);
+            double used7 = w7 != null ? w7.UsedPercent : 0.0;
+            s7.TotalTokens = s7.UncachedInputTokens + s7.CacheReadTokens + s7.OutputTokens;
+            s7.UsedPercent = used7;
+
+            // Smart Codex calibration: never divide a tiny partial local delta by total multi-device used_percent!
+            double curDelta = (curMaxPct >= curMinPct && curMinPct < 900.0) ? (curMaxPct - curMinPct) : 0.0;
+            if (curMinPct <= 2.0 && used7 >= 5.0 && s7.EquivalentCostUsd > 0.01)
+            {
+                s7.EstimatedCapUsd = s7.EquivalentCostUsd / (used7 / 100.0);
+                s7.HasEstimate = true;
+                s7.EstimateNote = string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", used7);
+            }
+            else if (curDelta >= 5.0 && s7.EquivalentCostUsd > 0.01)
+            {
+                s7.EstimatedCapUsd = s7.EquivalentCostUsd / (curDelta / 100.0);
+                s7.HasEstimate = true;
+                s7.EstimateNote = string.Format(CultureInfo.InvariantCulture, "按本机增量 +{0:0.#}% 推算", curDelta);
+            }
+            else
+            {
+                // Fallback to delta-weighted calibration across recent 21-day local Codex cycles
+                double sumDelta = 0.0;
+                double sumCost = 0.0;
+                foreach (KeyValuePair<long, CycleBucket> kv in cycleBuckets)
+                {
+                    CycleBucket cb = kv.Value;
+                    double dp = (cb.MaxPct >= cb.MinPct && cb.MinPct < 900.0) ? (cb.MaxPct - cb.MinPct) : 0.0;
+                    if (dp >= 5.0 && cb.CostUsd > 0.05)
+                    {
+                        sumDelta += dp;
+                        sumCost += cb.CostUsd;
+                    }
+                }
+                if (sumDelta >= 5.0 && sumCost > 0.05)
+                {
+                    s7.EstimatedCapUsd = sumCost / (sumDelta / 100.0);
+                    s7.HasEstimate = true;
+                    s7.EstimateNote = string.Format(CultureInfo.InvariantCulture, "由近期本机增量 ({0:0}%) 校准", sumDelta);
+                }
+                else
+                {
+                    s7.HasEstimate = false;
+                    s7.EstimateNote = "本机增量样本不足";
+                }
+            }
+
             res.Weekly = s7;
             if (s5 != null && w5 != null)
             {
-                s5.FinalizeEstimate(w5.UsedPercent);
+                if (w5.UsedPercent <= 0.05)
+                {
+                    s5 = new WindowUsageStats();
+                    s5.UsedPercent = 0.0;
+                }
+                else
+                {
+                    s5.FinalizeEstimate(w5.UsedPercent);
+                }
                 res.FiveHour = s5;
             }
-            res.HasAny = s7.TotalTokens > 0 || (s5 != null && s5.TotalTokens > 0);
+            res.HasAny = s7.TotalTokens > 0 || s7.HasEstimate || (s5 != null && s5.TotalTokens > 0);
             return res;
         }
 
@@ -455,10 +550,16 @@ namespace AIQuotaBar
                 }
             }
 
+            bool g5Full = (g5w != null && g5w.UsedPercent <= 0.05 && (!g5w.HasResetTime || g5w.ResetAtUnix <= 0));
+            bool c5Full = (c5w != null && c5w.UsedPercent <= 0.05 && (!c5w.HasResetTime || c5w.ResetAtUnix <= 0));
+
             g7.FinalizeEstimate(g7w != null ? g7w.UsedPercent : 0.0);
-            g5.FinalizeEstimate(g5w != null ? g5w.UsedPercent : 0.0);
+            if (g5Full) { g5 = new WindowUsageStats(); g5.UsedPercent = 0.0; }
+            else { g5.FinalizeEstimate(g5w != null ? g5w.UsedPercent : 0.0); }
+
             c7.FinalizeEstimate(c7w != null ? c7w.UsedPercent : 0.0);
-            c5.FinalizeEstimate(c5w != null ? c5w.UsedPercent : 0.0);
+            if (c5Full) { c5 = new WindowUsageStats(); c5.UsedPercent = 0.0; }
+            else { c5.FinalizeEstimate(c5w != null ? c5w.UsedPercent : 0.0); }
 
             outGemini.Weekly = g7;
             outGemini.FiveHour = g5;
@@ -671,6 +772,17 @@ namespace AIQuotaBar
                             prevCache = curCa;
                             prevOut = curOut;
 
+                            double obsUsed = -1.0;
+                            long obsReset = 0L;
+                            Dictionary<string, object> rl = CodexProvider.GetDict(payload, "rate_limits");
+                            Dictionary<string, object> rlPrim = CodexProvider.GetDict(rl, "primary");
+                            if (rlPrim != null)
+                            {
+                                double upVal, rsVal;
+                                if (CodexProvider.TryGetDouble(rlPrim, "used_percent", out upVal)) obsUsed = upVal;
+                                if (CodexProvider.TryGetDouble(rlPrim, "resets_at", out rsVal)) obsReset = (long)Math.Round(rsVal);
+                            }
+
                             // In Codex, input_tokens includes cached_input_tokens
                             TurnEntry te = new TurnEntry();
                             te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
@@ -678,6 +790,8 @@ namespace AIQuotaBar
                             te.UncachedIn = Math.Max(0L, deltaIn - deltaCa);
                             te.CacheRead = deltaCa;
                             te.Output = deltaOut;
+                            te.ObservedUsedPct = obsUsed;
+                            te.ObservedResetUnix = obsReset;
                             list.Add(te);
                         }
                         catch
