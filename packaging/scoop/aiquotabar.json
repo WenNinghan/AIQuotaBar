@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/WenNinghan/AIQuotaBar/releases/download/v2.0.0/AIQuotaBar-win-x64.zip",
-            "hash": "REPLACE_WITH_RELEASE_ZIP_SHA256"
+            "hash": "9e5b8d9a23da6240adc57a1688d120ffcb2ca47010c946dd01efd4a5ad9226a7"
         }
     },
     "bin": "AIQuotaBar.exe",
@@ -21,7 +21,7 @@
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/WenNinghan/AIQuotaBar/releases/download/v$version/AIQuotaBar-win-x64.zip",
+                "url": "https://github.com/WenNinghan/AIQuotaBar/releases/download/v2.0.0/AIQuotaBar-win-x64.zip",
                 "hash": {
                     "url": "$baseurl/SHA256SUMS.txt"
                 }
@@ -29,3 +29,4 @@
         }
     }
 }
+

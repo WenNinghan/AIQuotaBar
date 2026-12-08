@@ -6,6 +6,7 @@ Commands:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/WenNinghan/AIQuotaBar/releases/download/v2.0.0/AIQuotaBar.exe
-    InstallerSha256: REPLACE_WITH_RELEASE_EXE_SHA256
+    InstallerSha256: C873B422925731ED2394B770C15F3BE8F082A6718053F391FBFA301D23D610FF
 ManifestType: installer
 ManifestVersion: 1.6.0
+
