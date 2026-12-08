@@ -258,6 +258,7 @@ namespace AIQuotaBar
 
             IntPtr hIcon = bmp.GetHicon();
             SD.Icon icon = (SD.Icon)SD.Icon.FromHandle(hIcon).Clone();
+            DestroyIcon(hIcon);
             bmp.Dispose();
             return icon;
         }

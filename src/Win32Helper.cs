@@ -319,7 +319,9 @@ namespace AIQuotaBar
             Rect tb = GetTaskbarRectDip(selfWindow);
             double minLeft = tb.Left + 4.0;
             double maxLeft = Math.Max(minLeft, tb.Right - stripWidthDip - 4.0);
-            double leftDip = (customLeftDip >= 0.0) ? customLeftDip : (tb.Left + 96.0);
+            // Safe right-of-center fallback prevents overlapping Start / pinned icons on left-aligned taskbars.
+            double fallbackLeft = Math.Max(minLeft, tb.Right - stripWidthDip - 340.0);
+            double leftDip = (customLeftDip >= 0.0) ? customLeftDip : fallbackLeft;
             if (leftDip < minLeft) leftDip = minLeft;
             if (leftDip > maxLeft) leftDip = maxLeft;
             double topDip = tb.Top + Math.Max(0.0, (tb.Height - stripHeightDip) / 2.0);

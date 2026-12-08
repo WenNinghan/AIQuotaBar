@@ -12,13 +12,15 @@ using System.Windows.Shapes;
 
 namespace AIQuotaBar
 {
-    // Clean borderless modern popover with dual tabs: Quota (with subtle cycle telemetry) & Stats (token/USD breakdown).
+    // Borderless modern popover with dual tabs (Quota & Stats), EN/ZH toggle,
+    // grayscale transparent text rendering (zero ClearType RGB fringing), and Burn Card export.
     public class PopupWindow : Window
     {
         private readonly Border _outer;
         private readonly TextBlock _titleTb;
         private readonly Ellipse _statusDot;
         private readonly TextBlock _headerTime;
+        private readonly Button _btnLang;
         private readonly Border _segTrack;
         private readonly Button _tabQuota;
         private readonly Button _tabStats;
@@ -34,8 +36,8 @@ namespace AIQuotaBar
         private AppSettings _lastSettings;
         private bool _lastRefreshing;
         private bool _autoStartOn;
-        private int _activeTab; // 0 = 额度, 1 = 统计
-        private bool _statsGroupByModel; // false = 按来源, true = 按模型家族
+        private int _activeTab; // 0 = Quota, 1 = Stats
+        private bool _statsGroupByModel;
         private DateTime _lastHiddenUtc;
 
         public bool PreviewMode;
@@ -43,12 +45,14 @@ namespace AIQuotaBar
         public event Action ToggleModeRequested;
         public event Action RefreshRequested;
         public event Action ToggleAutoStartRequested;
+        public event Action ToggleLanguageRequested;
+        public event Action ExportCardRequested;
         public event Action ExitRequested;
 
         public PopupWindow()
         {
             Title = "AIQuotaBar";
-            Width = 404;
+            Width = 408;
             SizeToContent = SizeToContent.Height;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -61,17 +65,22 @@ namespace AIQuotaBar
             FontFamily = UiFonts.Main;
             FontSize = 12;
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
-            TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
+            // Grayscale avoids ClearType RGB subpixel fringing on layered transparent WPF windows.
+            TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale);
 
             _pal = ThemePalette.ForApps();
 
             Grid shadowHost = new Grid();
             shadowHost.Margin = new Thickness(12, 10, 12, 14);
+            TextOptions.SetTextRenderingMode(shadowHost, TextRenderingMode.Grayscale);
+            RenderOptions.SetClearTypeHint(shadowHost, ClearTypeHint.Auto);
 
             _outer = new Border();
             _outer.CornerRadius = new CornerRadius(20);
             _outer.BorderThickness = new Thickness(1);
             _outer.Padding = new Thickness(14, 13, 14, 14);
+            TextOptions.SetTextRenderingMode(_outer, TextRenderingMode.Grayscale);
+            RenderOptions.SetClearTypeHint(_outer, ClearTypeHint.Auto);
             _outer.Effect = new DropShadowEffect
             {
                 Color = Colors.Black,
@@ -83,7 +92,7 @@ namespace AIQuotaBar
 
             StackPanel rootStack = new StackPanel();
 
-            // Header: Title + live dot/time on left, sleek segmented [额度 | 统计] pill on right
+            // Header: Title + live dot/time on left, [EN/中] + segmented [Quota | Stats] on right
             Grid header = new Grid();
             header.Margin = new Thickness(4, 0, 2, 11);
 
@@ -93,7 +102,7 @@ namespace AIQuotaBar
             leftTitle.VerticalAlignment = VerticalAlignment.Center;
 
             _titleTb = new TextBlock();
-            _titleTb.Text = "AI 额度";
+            _titleTb.Text = L10n.T("AI Quota", "AI 额度");
             _titleTb.FontFamily = UiFonts.Display;
             _titleTb.FontSize = 14.2;
             _titleTb.FontWeight = FontWeights.SemiBold;
@@ -115,25 +124,35 @@ namespace AIQuotaBar
 
             header.Children.Add(leftTitle);
 
-            // Segmented tab pill
+            StackPanel rightControls = new StackPanel();
+            rightControls.Orientation = Orientation.Horizontal;
+            rightControls.HorizontalAlignment = HorizontalAlignment.Right;
+            rightControls.VerticalAlignment = VerticalAlignment.Center;
+
+            _btnLang = CreateSmallHeaderPill();
+            _btnLang.Margin = new Thickness(0, 0, 6, 0);
+            _btnLang.ToolTip = "Switch English / 中文";
+            _btnLang.Click += delegate(object s, RoutedEventArgs e) { if (ToggleLanguageRequested != null) ToggleLanguageRequested(); };
+            rightControls.Children.Add(_btnLang);
+
             _segTrack = new Border();
             _segTrack.CornerRadius = new CornerRadius(10);
             _segTrack.Padding = new Thickness(2.5);
-            _segTrack.HorizontalAlignment = HorizontalAlignment.Right;
             _segTrack.VerticalAlignment = VerticalAlignment.Center;
 
             StackPanel segRow = new StackPanel();
             segRow.Orientation = Orientation.Horizontal;
-            _tabQuota = CreateTabButton("额度", 0);
-            _tabStats = CreateTabButton("统计", 1);
+            _tabQuota = CreateTabButton(L10n.T("Quota", "额度"), 0);
+            _tabStats = CreateTabButton(L10n.T("Stats", "统计"), 1);
             segRow.Children.Add(_tabQuota);
             segRow.Children.Add(_tabStats);
             _segTrack.Child = segRow;
-            header.Children.Add(_segTrack);
+            rightControls.Children.Add(_segTrack);
 
+            header.Children.Add(rightControls);
             rootStack.Children.Add(header);
 
-            // Cards container (scrollable in Stats tab so it never overflows shorter screens)
+            // Cards container
             _cardsPanel = new StackPanel();
             _cardsScroll = new ScrollViewer();
             _cardsScroll.Content = _cardsPanel;
@@ -146,7 +165,7 @@ namespace AIQuotaBar
             // Bottom pill action row
             Grid btnGrid = new Grid();
             btnGrid.Margin = new Thickness(0, 11, 0, 0);
-            double[] weights = new double[] { 1.12, 0.78, 1.24, 0.76 };
+            double[] weights = new double[] { 1.16, 0.80, 1.24, 0.72 };
             for (int i = 0; i < weights.Length; i++)
             {
                 ColumnDefinition cd = new ColumnDefinition();
@@ -164,7 +183,7 @@ namespace AIQuotaBar
             _btnAutoStart.Click += delegate(object s, RoutedEventArgs e) { if (ToggleAutoStartRequested != null) ToggleAutoStartRequested(); };
 
             _btnExit = CreatePillButton("danger", 3, btnGrid, false);
-            _btnExit.Content = "退出";
+            _btnExit.Content = L10n.T("Exit", "退出");
             _btnExit.Click += delegate(object s, RoutedEventArgs e) { if (ExitRequested != null) ExitRequested(); };
 
             rootStack.Children.Add(btnGrid);
@@ -192,6 +211,31 @@ namespace AIQuotaBar
             };
 
             ApplyChromeColors(false);
+        }
+
+        private Button CreateSmallHeaderPill()
+        {
+            Button btn = new Button();
+            btn.FontFamily = UiFonts.Numeric;
+            btn.FontSize = 10.0;
+            btn.FontWeight = FontWeights.SemiBold;
+            btn.Padding = new Thickness(7, 3.5, 7, 4);
+            btn.Cursor = Cursors.Hand;
+            btn.BorderThickness = new Thickness(0);
+            btn.FocusVisualStyle = null;
+
+            ControlTemplate tpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
+            FrameworkElementFactory cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+            btn.Template = tpl;
+            return btn;
         }
 
         public void SetActiveTab(int tabIndex)
@@ -254,6 +298,14 @@ namespace AIQuotaBar
                 ? Color.FromRgb(229, 234, 244)
                 : Color.FromRgb(36, 41, 54));
 
+            _btnLang.Background = ThemePalette.B(_pal.IsLight
+                ? Color.FromRgb(229, 234, 244)
+                : Color.FromRgb(36, 41, 54));
+            _btnLang.Foreground = ThemePalette.B(_pal.IsLight
+                ? Color.FromRgb(71, 85, 105)
+                : Color.FromRgb(186, 198, 218));
+            _btnLang.Content = L10n.IsZh ? "EN" : "中";
+
             StyleOneTab(_tabQuota, _activeTab == 0);
             StyleOneTab(_tabStats, _activeTab == 1);
         }
@@ -310,9 +362,13 @@ namespace AIQuotaBar
             _pal = ThemePalette.ForApps();
             _autoStartOn = autoStartEnabled;
 
+            _titleTb.Text = L10n.T("AI Quota", "AI 额度");
+            _tabQuota.Content = L10n.T("Quota", "额度");
+            _tabStats.Content = L10n.T("Stats", "统计");
+
             if (isRefreshing)
             {
-                _headerTime.Text = "同步中…";
+                _headerTime.Text = L10n.T("Syncing…", "同步中…");
             }
             else if (snapshot.LastUpdatedUnix > 0)
             {
@@ -324,14 +380,30 @@ namespace AIQuotaBar
             }
 
             _cardsPanel.Children.Clear();
-            List<ProviderQuota> list = snapshot.AsList();
+            List<ProviderQuota> visible = snapshot.GetVisibleProviders(settings);
             if (_activeTab == 0)
             {
                 _cardsScroll.MaxHeight = double.PositiveInfinity;
                 _cardsScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
-                for (int i = 0; i < list.Count; i++)
+                if (visible.Count == 0)
                 {
-                    _cardsPanel.Children.Add(BuildQuotaCard(list[i], settings.ShowRemaining, i == list.Count - 1));
+                    _cardsPanel.Children.Add(BuildOnboardingCard());
+                }
+                else
+                {
+                    for (int i = 0; i < visible.Count; i++)
+                    {
+                        ProviderQuota item = visible[i];
+                        bool isLast = (i == visible.Count - 1);
+                        if (item.IsTelemetryOnly)
+                        {
+                            _cardsPanel.Children.Add(BuildTelemetryQuotaCard(item, isLast));
+                        }
+                        else
+                        {
+                            _cardsPanel.Children.Add(BuildQuotaCard(item, settings.ShowRemaining, isLast));
+                        }
+                    }
                 }
             }
             else
@@ -345,14 +417,18 @@ namespace AIQuotaBar
                     _cardsPanel.Children.Add(BuildRoiSparklineCard(snapshot.Analytics));
                 }
 
-                // Sub-view toggle: 按来源 vs 按模型家族汇总
                 _cardsPanel.Children.Add(BuildStatsSubViewBar());
 
                 if (!_statsGroupByModel)
                 {
-                    for (int i = 0; i < list.Count; i++)
+                    List<ProviderQuota> quotaStatsItems = new List<ProviderQuota>();
+                    for (int i = 0; i < visible.Count; i++)
                     {
-                        _cardsPanel.Children.Add(BuildStatsCard(list[i], false));
+                        if (!visible[i].IsTelemetryOnly) quotaStatsItems.Add(visible[i]);
+                    }
+                    for (int i = 0; i < quotaStatsItems.Count; i++)
+                    {
+                        _cardsPanel.Children.Add(BuildStatsCard(quotaStatsItems[i], false));
                     }
                     if (snapshot.Analytics != null && snapshot.Analytics.ClaudeCodeChannel != null)
                     {
@@ -378,11 +454,99 @@ namespace AIQuotaBar
                 _cardsPanel.Children.Add(BuildStatsDisclaimerBar());
             }
 
-            _btnMode.Content = settings.ShowRemaining ? "显示：剩余" : "显示：已用";
-            _btnRefresh.Content = isRefreshing ? "刷新中…" : "刷新";
+            _btnMode.Content = settings.ShowRemaining
+                ? L10n.T("Show: Left", "显示：剩余")
+                : L10n.T("Show: Used", "显示：已用");
+            _btnRefresh.Content = isRefreshing
+                ? L10n.T("Sync…", "刷新中…")
+                : L10n.T("Refresh", "刷新");
             _btnRefresh.IsEnabled = !isRefreshing;
-            _btnAutoStart.Content = autoStartEnabled ? "开机自启：开" : "开机自启：关";
+            _btnAutoStart.Content = autoStartEnabled
+                ? L10n.T("Startup: On", "开机自启：开")
+                : L10n.T("Startup: Off", "开机自启：关");
+            _btnExit.Content = L10n.T("Exit", "退出");
             ApplyChromeColors(isRefreshing);
+        }
+
+        private Border BuildOnboardingCard()
+        {
+            Border card = CreateCardShell(true);
+            StackPanel stack = new StackPanel();
+            Color titleFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
+            Color mutedFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+
+            stack.Children.Add(MakeText(
+                L10n.T("No local AI CLI logs detected yet", "尚未检测到本机 AI 编程工具日志"),
+                UiFonts.Display, 13.8, FontWeights.SemiBold, titleFg));
+
+            TextBlock desc = MakeText(
+                L10n.T(
+                    "AIQuotaBar auto-detects installed tools 100% locally (zero telemetry):\n• Claude Code (~/.claude/projects)\n• OpenAI Codex (~/.codex/sessions)\n• Antigravity CLI (agy usage --json)\n• CC-Switch read-only ledger (~/.cc-switch/cc-switch.db)",
+                    "AIQuotaBar 会纯本地自动探测本机已安装工具（零遥测）：\n• Claude Code (~/.claude/projects)\n• OpenAI Codex (~/.codex/sessions)\n• Antigravity CLI (agy usage --json)\n• CC-Switch 只读流水 (~/.cc-switch/cc-switch.db)"),
+                UiFonts.Main, 11.2, FontWeights.Normal, mutedFg);
+            desc.TextWrapping = TextWrapping.Wrap;
+            desc.Margin = new Thickness(0, 8, 0, 0);
+            stack.Children.Add(desc);
+
+            card.Child = stack;
+            return card;
+        }
+
+        private Border BuildTelemetryQuotaCard(ProviderQuota p, bool isLast)
+        {
+            Color accent = AccentFor(p.Id);
+            Border card = CreateCardShell(isLast);
+            StackPanel stack = new StackPanel();
+
+            Border pill = CreatePillTag(
+                L10n.LocalizePoolTag(p.Id, p.PoolTag),
+                _pal.IsLight ? Color.FromRgb(255, 247, 237) : Color.FromArgb(42, 234, 88, 12),
+                _pal.IsLight ? Color.FromRgb(194, 65, 12) : Color.FromRgb(253, 186, 116),
+                false);
+            stack.Children.Add(BuildProviderHeader(p, pill));
+
+            Grid tiles = new Grid();
+            tiles.Margin = new Thickness(0, 10, 0, 0);
+            ColumnDefinition c0 = new ColumnDefinition(); c0.Width = new GridLength(1, GridUnitType.Star);
+            ColumnDefinition c1 = new ColumnDefinition(); c1.Width = new GridLength(8);
+            ColumnDefinition c2 = new ColumnDefinition(); c2.Width = new GridLength(1, GridUnitType.Star);
+            tiles.ColumnDefinitions.Add(c0); tiles.ColumnDefinitions.Add(c1); tiles.ColumnDefinitions.Add(c2);
+
+            Color tileBg = _pal.IsLight ? Color.FromRgb(246, 248, 252) : Color.FromRgb(43, 48, 64);
+            Color tileBorder = _pal.IsLight ? Color.FromRgb(234, 238, 246) : Color.FromRgb(56, 62, 80);
+            Color titleFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
+            Color heroFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
+
+            WindowUsageStats w5 = (p.UsageStats != null) ? p.UsageStats.FiveHour : null;
+            WindowUsageStats w7 = (p.UsageStats != null) ? p.UsageStats.Weekly : null;
+
+            Border t1 = CreateStatTile(tileBg, tileBorder);
+            StackPanel s1 = new StackPanel();
+            s1.Children.Add(MakeText(L10n.T("5-Hour Local Burn", "近 5 小时本地消耗"), UiFonts.Main, 10.2, FontWeights.Normal, titleFg));
+            s1.Children.Add(MakeText(w5 != null ? TokenFormatter.FormatUsd(w5.EquivalentCostUsd) : "$0", UiFonts.Numeric, 17.5, FontWeights.SemiBold, heroFg));
+            s1.Children.Add(MakeText(
+                w5 != null && w5.TotalTokens > 0 ? TokenFormatter.FormatTokens(w5.TotalTokens) + " tokens" : L10n.T("Idle in last 5h", "近 5h 无调用"),
+                UiFonts.Main, 9.8, FontWeights.Normal, titleFg));
+            t1.Child = s1;
+            Grid.SetColumn(t1, 0);
+            tiles.Children.Add(t1);
+
+            Border t2 = CreateStatTile(tileBg, tileBorder);
+            StackPanel s2 = new StackPanel();
+            s2.Children.Add(MakeText(L10n.T("7-Day Local Burn", "近 7 天本地消耗"), UiFonts.Main, 10.2, FontWeights.Normal, titleFg));
+            s2.Children.Add(MakeText(w7 != null ? TokenFormatter.FormatUsd(w7.EquivalentCostUsd) : "$0", UiFonts.Numeric, 17.5, FontWeights.SemiBold, accent));
+            s2.Children.Add(MakeText(
+                w7 != null && w7.TotalTokens > 0
+                    ? string.Format(CultureInfo.InvariantCulture, "{0} · {1:0}% cache", TokenFormatter.FormatTokens(w7.TotalTokens), Math.Round(w7.GetCacheHitPercent()))
+                    : L10n.T("No 7d calls", "近 7d 无调用"),
+                UiFonts.Main, 9.8, FontWeights.Normal, titleFg));
+            t2.Child = s2;
+            Grid.SetColumn(t2, 2);
+            tiles.Children.Add(t2);
+
+            stack.Children.Add(tiles);
+            card.Child = stack;
+            return card;
         }
 
         public void ShowAboveAnchor(Rect anchorRectDip)
@@ -415,6 +579,7 @@ namespace AIQuotaBar
         {
             if (id == "codex") return Color.FromRgb(16, 163, 127);
             if (id == "antigravity") return Color.FromRgb(124, 58, 237);
+            if (id == "claude_code") return Color.FromRgb(234, 88, 12);
             return Color.FromRgb(217, 119, 87);
         }
 
@@ -444,18 +609,16 @@ namespace AIQuotaBar
             return card;
         }
 
-        // ==================== TAB 0: QUOTA CARD (+ Plan A minimal telemetry footer) ====================
+        // ==================== TAB 0: QUOTA CARD ====================
         private Border BuildQuotaCard(ProviderQuota p, bool showRemaining, bool isLast)
         {
             Color accent = AccentFor(p.Id);
             Border card = CreateCardShell(isLast);
             StackPanel stack = new StackPanel();
 
-            // Header
             Grid header = BuildProviderHeader(p, BuildCardPillTag(p));
             stack.Children.Add(header);
 
-            // Body
             Grid body = new Grid();
             body.Margin = new Thickness(0, 11, 0, 0);
             ColumnDefinition b0 = new ColumnDefinition();
@@ -506,7 +669,7 @@ namespace AIQuotaBar
             else
             {
                 TextBlock msg = new TextBlock();
-                msg.Text = string.IsNullOrEmpty(p.StatusMessage) ? "暂无数据，点“刷新”同步" : p.StatusMessage;
+                msg.Text = string.IsNullOrEmpty(p.StatusMessage) ? L10n.T("No data yet. Click Refresh.", "暂无数据，点“刷新”同步") : p.StatusMessage;
                 msg.FontSize = 12;
                 msg.TextWrapping = TextWrapping.Wrap;
                 msg.Foreground = ThemePalette.B(_pal.TextSecondary);
@@ -520,7 +683,6 @@ namespace AIQuotaBar
             Border alert = BuildLowQuotaAlert(neck, other);
             if (alert != null) stack.Children.Add(alert);
 
-            // Plan A: subtle one-line cycle token & estimated cap footer (click to jump to Stats tab)
             Border footerLine = BuildCompactTelemetryFooter(p.UsageStats);
             if (footerLine != null) stack.Children.Add(footerLine);
 
@@ -540,7 +702,7 @@ namespace AIQuotaBar
             line.Margin = new Thickness(0, 10, 0, 0);
             line.Padding = new Thickness(0, 7, 0, 0);
             line.Cursor = Cursors.Hand;
-            line.ToolTip = "点击切换到「统计」页查看完整 Token 与周期美元明细";
+            line.ToolTip = L10n.T("Click to open full Token & ROI breakdown", "点击切换到「统计」页查看完整 Token 与周期美元明细");
             line.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e) { SetActiveTab(1); };
 
             Grid row = new Grid();
@@ -550,9 +712,9 @@ namespace AIQuotaBar
             TextBlock leftTb = new TextBlock();
             leftTb.HorizontalAlignment = HorizontalAlignment.Left;
             leftTb.FontSize = 10.6;
-            leftTb.Inlines.Add(MakeRun("本周 ", UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
+            leftTb.Inlines.Add(MakeRun(L10n.T("7d ", "本周 "), UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
             leftTb.Inlines.Add(MakeRun(TokenFormatter.FormatTokens(w7.TotalTokens), UiFonts.Numeric, 11.2, FontWeights.SemiBold, numFg));
-            leftTb.Inlines.Add(MakeRun(" · 等效 ", UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
+            leftTb.Inlines.Add(MakeRun(L10n.T(" · API ", " · 等效 "), UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
             leftTb.Inlines.Add(MakeRun(TokenFormatter.FormatUsd(w7.EquivalentCostUsd), UiFonts.Numeric, 11.2, FontWeights.SemiBold, numFg));
             row.Children.Add(leftTb);
 
@@ -565,18 +727,18 @@ namespace AIQuotaBar
                 {
                     rightTb.Inlines.Add(MakeRun("5h ", UiFonts.Numeric, 10.5, FontWeights.Normal, mutedFg));
                     rightTb.Inlines.Add(MakeRun("~" + TokenFormatter.FormatUsd(w5.EstimatedCapUsd), UiFonts.Numeric, 11.0, FontWeights.SemiBold, numFg));
-                    rightTb.Inlines.Add(MakeRun(" · 周 ", UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
+                    rightTb.Inlines.Add(MakeRun(L10n.T(" · 7d ", " · 周 "), UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
                     rightTb.Inlines.Add(MakeRun("~" + TokenFormatter.FormatUsd(w7.EstimatedCapUsd), UiFonts.Numeric, 11.2, FontWeights.SemiBold, numFg));
                 }
                 else
                 {
-                    rightTb.Inlines.Add(MakeRun("估算周额 ", UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
+                    rightTb.Inlines.Add(MakeRun(L10n.T("Est. 7d cap ", "估算周额 "), UiFonts.Main, 10.5, FontWeights.Normal, mutedFg));
                     rightTb.Inlines.Add(MakeRun("~" + TokenFormatter.FormatUsd(w7.EstimatedCapUsd), UiFonts.Numeric, 11.2, FontWeights.SemiBold, numFg));
                 }
             }
             else
             {
-                rightTb.Inlines.Add(MakeRun("样本积累中", UiFonts.Main, 10.4, FontWeights.Normal, mutedFg));
+                rightTb.Inlines.Add(MakeRun(L10n.T("Calibrating…", "样本积累中"), UiFonts.Main, 10.4, FontWeights.Normal, mutedFg));
             }
             row.Children.Add(rightTb);
 
@@ -584,7 +746,7 @@ namespace AIQuotaBar
             return line;
         }
 
-        // ==================== TAB 1: STATS CARD (Plan B deep token & USD breakdown) ====================
+        // ==================== TAB 1: STATS CARD ====================
         private Border BuildStatsCard(ProviderQuota p, bool isLast)
         {
             Color accent = AccentFor(p.Id);
@@ -597,7 +759,7 @@ namespace AIQuotaBar
 
             string tokenPillText = (w7 != null && w7.TotalTokens > 0)
                 ? TokenFormatter.FormatTokens(w7.TotalTokens) + " tokens"
-                : "本周期无本机记录";
+                : L10n.T("No local logs in cycle", "本周期无本机记录");
 
             Color pillBg = _pal.IsLight ? Color.FromArgb(22, accent.R, accent.G, accent.B) : Color.FromArgb(40, accent.R, accent.G, accent.B);
             Border totalPill = CreatePillTag(tokenPillText, pillBg, accent, true);
@@ -605,15 +767,10 @@ namespace AIQuotaBar
 
             Grid tiles = new Grid();
             tiles.Margin = new Thickness(0, 11, 0, 0);
-            ColumnDefinition c0 = new ColumnDefinition();
-            c0.Width = new GridLength(1.06, GridUnitType.Star);
-            ColumnDefinition c1 = new ColumnDefinition();
-            c1.Width = new GridLength(8);
-            ColumnDefinition c2 = new ColumnDefinition();
-            c2.Width = new GridLength(0.94, GridUnitType.Star);
-            tiles.ColumnDefinitions.Add(c0);
-            tiles.ColumnDefinitions.Add(c1);
-            tiles.ColumnDefinitions.Add(c2);
+            ColumnDefinition c0 = new ColumnDefinition(); c0.Width = new GridLength(1.06, GridUnitType.Star);
+            ColumnDefinition c1 = new ColumnDefinition(); c1.Width = new GridLength(8);
+            ColumnDefinition c2 = new ColumnDefinition(); c2.Width = new GridLength(0.94, GridUnitType.Star);
+            tiles.ColumnDefinitions.Add(c0); tiles.ColumnDefinitions.Add(c1); tiles.ColumnDefinitions.Add(c2);
 
             Color tileBg = _pal.IsLight ? Color.FromRgb(246, 248, 252) : Color.FromRgb(43, 48, 64);
             Color tileBorder = _pal.IsLight ? Color.FromRgb(234, 238, 246) : Color.FromRgb(56, 62, 80);
@@ -621,10 +778,9 @@ namespace AIQuotaBar
             Color heroFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
             Color subFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(156, 163, 175);
 
-            // Tile 1: 本周实耗等效 API 费用 + Token 拆分
             Border t1 = CreateStatTile(tileBg, tileBorder);
             StackPanel s1 = new StackPanel();
-            s1.Children.Add(MakeText("本周期等效费用", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            s1.Children.Add(MakeText(L10n.T("Cycle API-Equiv Cost", "本周期等效费用"), UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
 
             string costStr = (w7 != null && w7.TotalTokens > 0) ? TokenFormatter.FormatUsd(w7.EquivalentCostUsd) : "--";
             TextBlock big1 = MakeText(costStr, UiFonts.Numeric, 19.0, FontWeights.SemiBold, heroFg);
@@ -633,15 +789,12 @@ namespace AIQuotaBar
 
             if (w7 != null && w7.TotalTokens > 0)
             {
-                string lineA = string.Format(
-                    "新入 {0} · 输出 {1}",
-                    TokenFormatter.FormatTokens(w7.UncachedInputTokens),
-                    TokenFormatter.FormatTokens(w7.OutputTokens));
-                string lineB = string.Format(
-                    CultureInfo.InvariantCulture,
-                    "缓存 {0} ({1:0}%)",
-                    TokenFormatter.FormatTokens(w7.CacheReadTokens),
-                    Math.Round(w7.GetCacheHitPercent()));
+                string lineA = L10n.IsZh
+                    ? string.Format("新入 {0} · 输出 {1}", TokenFormatter.FormatTokens(w7.UncachedInputTokens), TokenFormatter.FormatTokens(w7.OutputTokens))
+                    : string.Format(CultureInfo.InvariantCulture, "In {0} · Out {1}", TokenFormatter.FormatTokens(w7.UncachedInputTokens), TokenFormatter.FormatTokens(w7.OutputTokens));
+                string lineB = L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "缓存 {0} ({1:0}%)", TokenFormatter.FormatTokens(w7.CacheReadTokens), Math.Round(w7.GetCacheHitPercent()))
+                    : string.Format(CultureInfo.InvariantCulture, "Cache {0} ({1:0}%)", TokenFormatter.FormatTokens(w7.CacheReadTokens), Math.Round(w7.GetCacheHitPercent()));
                 s1.Children.Add(MakeText(lineA, UiFonts.Main, 10.0, FontWeights.Normal, subFg));
                 TextBlock tbB = MakeText(lineB, UiFonts.Main, 10.0, FontWeights.Normal, subFg);
                 tbB.Margin = new Thickness(0, 1, 0, 0);
@@ -649,27 +802,26 @@ namespace AIQuotaBar
             }
             else
             {
-                s1.Children.Add(MakeText("本周期暂无本机调用", UiFonts.Main, 10.2, FontWeights.Normal, subFg));
+                s1.Children.Add(MakeText(L10n.T("No local turns in cycle", "本周期暂无本机调用"), UiFonts.Main, 10.2, FontWeights.Normal, subFg));
             }
             t1.Child = s1;
             Grid.SetColumn(t1, 0);
             tiles.Children.Add(t1);
 
-            // Tile 2: 反推周额度 & 5h 窗口美元上限
             Border t2 = CreateStatTile(tileBg, tileBorder);
             StackPanel s2 = new StackPanel();
-            s2.Children.Add(MakeText("反推周期额度上限", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            s2.Children.Add(MakeText(L10n.T("Estimated Quota Cap", "反推周期额度上限"), UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
 
             TextBlock big2 = new TextBlock();
             big2.Margin = new Thickness(0, 2, 0, 4);
             if (w7 != null && w7.HasEstimate)
             {
                 big2.Inlines.Add(MakeRun("~" + TokenFormatter.FormatUsd(w7.EstimatedCapUsd), UiFonts.Numeric, 19.0, FontWeights.SemiBold, accent));
-                big2.Inlines.Add(MakeRun(" /周", UiFonts.Main, 10.5, FontWeights.Normal, titleFg));
+                big2.Inlines.Add(MakeRun(L10n.T(" /wk", " /周"), UiFonts.Main, 10.5, FontWeights.Normal, titleFg));
             }
             else
             {
-                big2.Inlines.Add(MakeRun("待积累", UiFonts.Main, 15.0, FontWeights.SemiBold, titleFg));
+                big2.Inlines.Add(MakeRun(L10n.T("Pending", "待积累"), UiFonts.Main, 15.0, FontWeights.SemiBold, titleFg));
             }
             s2.Children.Add(big2);
 
@@ -679,20 +831,22 @@ namespace AIQuotaBar
                 {
                     TextBlock r5 = new TextBlock();
                     r5.TextWrapping = TextWrapping.Wrap;
-                    r5.Inlines.Add(MakeRun("5h 窗口 ", UiFonts.Main, 10.0, FontWeights.Normal, subFg));
+                    r5.Inlines.Add(MakeRun(L10n.T("5h cap ", "5h 窗口 "), UiFonts.Main, 10.0, FontWeights.Normal, subFg));
                     r5.Inlines.Add(MakeRun("~" + TokenFormatter.FormatUsd(w5.EstimatedCapUsd), UiFonts.Numeric, 11.0, FontWeights.SemiBold, heroFg));
                     s2.Children.Add(r5);
                 }
                 else if (w5.UsedPercent <= 0.05)
                 {
-                    TextBlock r5Full = MakeText("5h 窗口已满额", UiFonts.Main, 9.9, FontWeights.Normal, subFg);
+                    TextBlock r5Full = MakeText(L10n.T("5h window is full", "5h 窗口已满额"), UiFonts.Main, 9.9, FontWeights.Normal, subFg);
                     r5Full.TextWrapping = TextWrapping.Wrap;
                     s2.Children.Add(r5Full);
                 }
                 else
                 {
                     TextBlock r5Low = MakeText(
-                        string.Format("5h 实耗 {0} (待积累)", TokenFormatter.FormatTokens(w5.TotalTokens)),
+                        L10n.IsZh
+                            ? string.Format("5h 实耗 {0} (待积累)", TokenFormatter.FormatTokens(w5.TotalTokens))
+                            : string.Format(CultureInfo.InvariantCulture, "5h burn {0} (pending)", TokenFormatter.FormatTokens(w5.TotalTokens)),
                         UiFonts.Main, 9.8, FontWeights.Normal, subFg);
                     r5Low.TextWrapping = TextWrapping.Wrap;
                     s2.Children.Add(r5Low);
@@ -700,13 +854,15 @@ namespace AIQuotaBar
             }
             else
             {
-                s2.Children.Add(MakeText("仅 7 天滚动周期", UiFonts.Main, 10.0, FontWeights.Normal, subFg));
+                s2.Children.Add(MakeText(L10n.T("7-day rolling window", "仅 7 天滚动周期"), UiFonts.Main, 10.0, FontWeights.Normal, subFg));
             }
 
             string noteStr = (w7 != null && !string.IsNullOrEmpty(w7.EstimateNote))
                 ? w7.EstimateNote
                 : ((w7 != null && w7.UsedPercent > 0.1)
-                    ? string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", w7.UsedPercent)
+                    ? (L10n.IsZh
+                        ? string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", w7.UsedPercent)
+                        : string.Format(CultureInfo.InvariantCulture, "Est. from {0:0.#}% burn", w7.UsedPercent))
                     : "");
             if (!string.IsNullOrEmpty(noteStr))
             {
@@ -744,9 +900,8 @@ namespace AIQuotaBar
             Color titleFg = _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249);
             Color mutedFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
 
-            // Header row
             Grid hdr = new Grid();
-            TextBlock title = MakeText("近 30 天全平台总账 & 7 日趋势", UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
+            TextBlock title = MakeText(L10n.T("30-Day Unified Ledger & 7d Trend", "近 30 天全平台总账 & 7 日趋势"), UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
             title.HorizontalAlignment = HorizontalAlignment.Left;
             title.VerticalAlignment = VerticalAlignment.Center;
             hdr.Children.Add(title);
@@ -758,13 +913,14 @@ namespace AIQuotaBar
             Color roiFg = profitable
                 ? (_pal.IsLight ? Color.FromRgb(4, 120, 87) : Color.FromRgb(110, 231, 183))
                 : (_pal.IsLight ? Color.FromRgb(180, 83, 9) : Color.FromRgb(252, 211, 77));
-            string roiText = string.Format(CultureInfo.InvariantCulture, "回本 {0:0.0}x", ga.RoiMultiplier);
+            string roiText = L10n.IsZh
+                ? string.Format(CultureInfo.InvariantCulture, "回本 {0:0.0}x", ga.RoiMultiplier)
+                : string.Format(CultureInfo.InvariantCulture, "{0:0.0}x ROI", ga.RoiMultiplier);
             Border roiPill = CreatePillTag(roiText, roiBg, roiFg, true);
             roiPill.HorizontalAlignment = HorizontalAlignment.Right;
             hdr.Children.Add(roiPill);
             stack.Children.Add(hdr);
 
-            // Hero value row
             StackPanel heroRow = new StackPanel();
             heroRow.Orientation = Orientation.Horizontal;
             heroRow.Margin = new Thickness(0, 6, 0, 0);
@@ -774,23 +930,19 @@ namespace AIQuotaBar
             heroRow.Children.Add(usdTb);
 
             TextBlock subTb = MakeText(
-                string.Format(
-                    CultureInfo.InvariantCulture,
-                    "  月费基数 {0} · {1} tokens",
-                    TokenFormatter.FormatUsd(ga.MonthlyPlanTotalUsd),
-                    TokenFormatter.FormatTokens(ga.Rolling30dTokens)),
+                L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "  月费基数 {0} · {1} tokens", TokenFormatter.FormatUsd(ga.MonthlyPlanTotalUsd), TokenFormatter.FormatTokens(ga.Rolling30dTokens))
+                    : string.Format(CultureInfo.InvariantCulture, "  Plan {0} · {1} tokens", TokenFormatter.FormatUsd(ga.MonthlyPlanTotalUsd), TokenFormatter.FormatTokens(ga.Rolling30dTokens)),
                 UiFonts.Main, 10.4, FontWeights.Normal, mutedFg);
             subTb.VerticalAlignment = VerticalAlignment.Bottom;
             subTb.Margin = new Thickness(0, 0, 0, 3);
             heroRow.Children.Add(subTb);
             stack.Children.Add(heroRow);
 
-            // 7-day smooth vector sparkline
             Color sparkAccent = Color.FromRgb(124, 58, 237);
             SparklineView spark = new SparklineView(ga.Daily7d, sparkAccent, _pal, 46.0);
             stack.Children.Add(spark);
 
-            // Segmented channel mix bar + legend (CC-Switch style overview)
             if (ga.Channels != null && ga.Channels.Count > 0)
             {
                 UIElement mix = BuildChannelMixSection(ga.Channels);
@@ -826,7 +978,7 @@ namespace AIQuotaBar
                 seg.Background = ThemePalette.B((Color)ColorConverter.ConvertFromString(channels[i].AccentHex));
                 seg.ToolTip = string.Format(
                     CultureInfo.InvariantCulture,
-                    "{0}：{1} ({2:0.#}%) · {3} tokens",
+                    "{0}: {1} ({2:0.#}%) · {3} tokens",
                     channels[i].DisplayName,
                     TokenFormatter.FormatUsd(channels[i].CostUsd30d),
                     frac * 100.0,
@@ -872,7 +1024,11 @@ namespace AIQuotaBar
             g.Margin = new Thickness(4, 1, 2, 7);
 
             Color mutedFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
-            TextBlock lbl = MakeText(_statsGroupByModel ? "按模型家族合并（跨渠道汇总）" : "按订阅与工具来源拆分", UiFonts.Main, 10.6, FontWeights.Medium, mutedFg);
+            TextBlock lbl = MakeText(
+                _statsGroupByModel
+                    ? L10n.T("Unified by Model Family", "按模型家族合并（跨渠道汇总）")
+                    : L10n.T("Breakdown by Source", "按订阅与工具来源拆分"),
+                UiFonts.Main, 10.6, FontWeights.Medium, mutedFg);
             lbl.HorizontalAlignment = HorizontalAlignment.Left;
             lbl.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(lbl);
@@ -885,8 +1041,8 @@ namespace AIQuotaBar
 
             StackPanel row = new StackPanel();
             row.Orientation = Orientation.Horizontal;
-            row.Children.Add(CreateSubModeBtn("按来源", !_statsGroupByModel, delegate { SetStatsGroupByModel(false); }));
-            row.Children.Add(CreateSubModeBtn("按模型", _statsGroupByModel, delegate { SetStatsGroupByModel(true); }));
+            row.Children.Add(CreateSubModeBtn(L10n.T("Source", "按来源"), !_statsGroupByModel, delegate { SetStatsGroupByModel(false); }));
+            row.Children.Add(CreateSubModeBtn(L10n.T("Model", "按模型"), _statsGroupByModel, delegate { SetStatsGroupByModel(true); }));
             track.Child = row;
             g.Children.Add(track);
             return g;
@@ -931,7 +1087,6 @@ namespace AIQuotaBar
             Border card = CreateCardShell(false);
             StackPanel stack = new StackPanel();
 
-            // Header
             Grid hdr = new Grid();
             ColumnDefinition h0 = new ColumnDefinition(); h0.Width = GridLength.Auto;
             ColumnDefinition h1 = new ColumnDefinition(); h1.Width = new GridLength(1, GridUnitType.Star);
@@ -967,7 +1122,6 @@ namespace AIQuotaBar
             hdr.Children.Add(pill);
             stack.Children.Add(hdr);
 
-            // 2 tiles: 7d cost + 30d total
             Grid tiles = new Grid();
             tiles.Margin = new Thickness(0, 10, 0, 0);
             ColumnDefinition c0 = new ColumnDefinition(); c0.Width = new GridLength(1.06, GridUnitType.Star);
@@ -983,19 +1137,21 @@ namespace AIQuotaBar
 
             Border t1 = CreateStatTile(tileBg, tileBorder);
             StackPanel s1 = new StackPanel();
-            s1.Children.Add(MakeText("近 7 天等效费用", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            s1.Children.Add(MakeText(L10n.T("7-Day API-Equiv Cost", "近 7 天等效费用"), UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
             TextBlock b1 = MakeText(ch.Tokens7d > 0 ? TokenFormatter.FormatUsd(ch.CostUsd7d) : "$0", UiFonts.Numeric, 18.0, FontWeights.SemiBold, heroFg);
             b1.Margin = new Thickness(0, 2, 0, 3);
             s1.Children.Add(b1);
             if (ch.Tokens7d > 0)
             {
                 s1.Children.Add(MakeText(
-                    string.Format("共 {0} · 缓存命中 {1:0}%", TokenFormatter.FormatTokens(ch.Tokens7d), Math.Round(ch.GetCacheHitPercent7d())),
+                    L10n.IsZh
+                        ? string.Format(CultureInfo.InvariantCulture, "共 {0} · 缓存命中 {1:0}%", TokenFormatter.FormatTokens(ch.Tokens7d), Math.Round(ch.GetCacheHitPercent7d()))
+                        : string.Format(CultureInfo.InvariantCulture, "{0} · {1:0}% cache hit", TokenFormatter.FormatTokens(ch.Tokens7d), Math.Round(ch.GetCacheHitPercent7d())),
                     UiFonts.Main, 9.9, FontWeights.Normal, subFg));
             }
             else
             {
-                s1.Children.Add(MakeText("近 7 天暂无调用", UiFonts.Main, 9.9, FontWeights.Normal, subFg));
+                s1.Children.Add(MakeText(L10n.T("No calls in last 7d", "近 7 天暂无调用"), UiFonts.Main, 9.9, FontWeights.Normal, subFg));
             }
             t1.Child = s1;
             Grid.SetColumn(t1, 0);
@@ -1003,12 +1159,14 @@ namespace AIQuotaBar
 
             Border t2 = CreateStatTile(tileBg, tileBorder);
             StackPanel s2 = new StackPanel();
-            s2.Children.Add(MakeText("近 30 天累计", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            s2.Children.Add(MakeText(L10n.T("30-Day Cumulative", "近 30 天累计"), UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
             TextBlock b2 = MakeText(TokenFormatter.FormatUsd(ch.CostUsd30d), UiFonts.Numeric, 18.0, FontWeights.SemiBold, accent);
             b2.Margin = new Thickness(0, 2, 0, 3);
             s2.Children.Add(b2);
             TextBlock reqTb = MakeText(
-                string.Format("{0} 次请求 · 独立计费", ch.TurnCount30d),
+                L10n.IsZh
+                    ? string.Format("{0} 次请求 · 独立计费", ch.TurnCount30d)
+                    : string.Format(CultureInfo.InvariantCulture, "{0} turns · Direct", ch.TurnCount30d),
                 UiFonts.Main, 9.8, FontWeights.Normal, subFg);
             reqTb.TextWrapping = TextWrapping.Wrap;
             s2.Children.Add(reqTb);
@@ -1045,7 +1203,7 @@ namespace AIQuotaBar
                 _pal.IsLight ? Color.FromRgb(15, 23, 42) : Color.FromRgb(241, 245, 249)));
             if (!string.IsNullOrEmpty(fam.SourcesLabel))
             {
-                nameCol.Children.Add(MakeText("来源：" + fam.SourcesLabel, UiFonts.Main, 9.8, FontWeights.Normal,
+                nameCol.Children.Add(MakeText(L10n.T("Sources: ", "来源：") + fam.SourcesLabel, UiFonts.Main, 9.8, FontWeights.Normal,
                     _pal.IsLight ? Color.FromRgb(120, 132, 152) : Color.FromRgb(148, 163, 184)));
             }
             Grid.SetColumn(nameCol, 1);
@@ -1074,12 +1232,14 @@ namespace AIQuotaBar
 
             Border t1 = CreateStatTile(tileBg, tileBorder);
             StackPanel s1 = new StackPanel();
-            s1.Children.Add(MakeText("近 7 天合并费用", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            s1.Children.Add(MakeText(L10n.T("7-Day Combined", "近 7 天合并费用"), UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
             TextBlock b1 = MakeText(TokenFormatter.FormatUsd(fam.CostUsd7d), UiFonts.Numeric, 18.5, FontWeights.SemiBold, heroFg);
             b1.Margin = new Thickness(0, 2, 0, 3);
             s1.Children.Add(b1);
             s1.Children.Add(MakeText(
-                string.Format("{0} · 缓存 {1:0}%", TokenFormatter.FormatTokens(fam.Tokens7d), Math.Round(fam.GetCacheHitPercent7d())),
+                L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "{0} · 缓存 {1:0}%", TokenFormatter.FormatTokens(fam.Tokens7d), Math.Round(fam.GetCacheHitPercent7d()))
+                    : string.Format(CultureInfo.InvariantCulture, "{0} · {1:0}% cache", TokenFormatter.FormatTokens(fam.Tokens7d), Math.Round(fam.GetCacheHitPercent7d())),
                 UiFonts.Main, 9.9, FontWeights.Normal, subFg));
             t1.Child = s1;
             Grid.SetColumn(t1, 0);
@@ -1087,12 +1247,14 @@ namespace AIQuotaBar
 
             Border t2 = CreateStatTile(tileBg, tileBorder);
             StackPanel s2 = new StackPanel();
-            s2.Children.Add(MakeText("近 30 天合并价值", UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
+            s2.Children.Add(MakeText(L10n.T("30-Day Value", "近 30 天合并价值"), UiFonts.Main, 10.6, FontWeights.Normal, titleFg));
             TextBlock b2 = MakeText(TokenFormatter.FormatUsd(fam.CostUsd30d), UiFonts.Numeric, 18.5, FontWeights.SemiBold, accent);
             b2.Margin = new Thickness(0, 2, 0, 3);
             s2.Children.Add(b2);
             s2.Children.Add(MakeText(
-                string.Format("累计 {0} tokens", TokenFormatter.FormatTokens(fam.Tokens30d)),
+                L10n.IsZh
+                    ? string.Format("累计 {0} tokens", TokenFormatter.FormatTokens(fam.Tokens30d))
+                    : string.Format(CultureInfo.InvariantCulture, "{0} total tokens", TokenFormatter.FormatTokens(fam.Tokens30d)),
                 UiFonts.Main, 9.9, FontWeights.Normal, subFg));
             t2.Child = s2;
             Grid.SetColumn(t2, 2);
@@ -1113,11 +1275,11 @@ namespace AIQuotaBar
 
             Grid hdr = new Grid();
             hdr.Margin = new Thickness(0, 0, 0, 8);
-            TextBlock title = MakeText("本周吞金兽 Top 3", UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
+            TextBlock title = MakeText(L10n.T("Top 3 Session Burners (7d)", "本周吞金兽 Top 3"), UiFonts.Display, 13.5, FontWeights.SemiBold, titleFg);
             title.HorizontalAlignment = HorizontalAlignment.Left;
             hdr.Children.Add(title);
 
-            TextBlock hint = MakeText("按近 7 日等效费用", UiFonts.Main, 10.2, FontWeights.Normal, mutedFg);
+            TextBlock hint = MakeText(L10n.T("By API-equiv cost", "按近 7 日等效费用"), UiFonts.Main, 10.2, FontWeights.Normal, mutedFg);
             hint.HorizontalAlignment = HorizontalAlignment.Right;
             hint.VerticalAlignment = VerticalAlignment.Center;
             hdr.Children.Add(hint);
@@ -1138,7 +1300,6 @@ namespace AIQuotaBar
                 row.ColumnDefinitions.Add(c2);
                 row.ColumnDefinitions.Add(c3);
 
-                // Rank dot
                 Border rank = new Border();
                 rank.Width = 17;
                 rank.Height = 17;
@@ -1169,20 +1330,22 @@ namespace AIQuotaBar
 
                 TextBlock nameTb = MakeText(b.Title, UiFonts.Main, 11.4, FontWeights.Medium, titleFg);
                 nameTb.TextTrimming = TextTrimming.CharacterEllipsis;
-                nameTb.MaxWidth = b.HasContextBloat ? 132 : 185;
+                nameTb.MaxWidth = b.HasContextBloat ? 128 : 185;
                 nameTb.VerticalAlignment = VerticalAlignment.Center;
                 mid.Children.Add(nameTb);
 
                 if (b.HasContextBloat)
                 {
                     Border bloat = CreatePillTag(
-                        "长上下文",
+                        L10n.T("Heavy Ctx", "长上下文"),
                         _pal.IsLight ? Color.FromRgb(255, 247, 237) : Color.FromArgb(45, 249, 115, 22),
                         _pal.IsLight ? Color.FromRgb(194, 65, 12) : Color.FromRgb(253, 186, 116),
                         false);
                     bloat.Margin = new Thickness(5, 0, 0, 0);
                     bloat.Padding = new Thickness(5, 1, 5, 1.5);
-                    bloat.ToolTip = string.Format("单轮峰值上下文达 {0} tokens，建议适时 /compact 或开新会话省额度", TokenFormatter.FormatTokens(b.MaxContextTokens));
+                    bloat.ToolTip = L10n.IsZh
+                        ? string.Format("单轮峰值上下文达 {0} tokens，建议 /compact 或开新会话省额度", TokenFormatter.FormatTokens(b.MaxContextTokens))
+                        : string.Format(CultureInfo.InvariantCulture, "Peak context reached {0} tokens — consider /compact or a fresh session", TokenFormatter.FormatTokens(b.MaxContextTokens));
                     mid.Children.Add(bloat);
                 }
                 Grid.SetColumn(mid, 2);
@@ -1209,15 +1372,29 @@ namespace AIQuotaBar
             g.Margin = new Thickness(4, 9, 4, 0);
 
             Color mutedFg = _pal.IsLight ? Color.FromRgb(120, 132, 152) : Color.FromRgb(148, 163, 184);
-            TextBlock note = MakeText("基于本机日志估算 · 可自定义单价与月费", UiFonts.Main, 10.2, FontWeights.Normal, mutedFg);
+            TextBlock note = MakeText(L10n.T("Local logs · Customizable pricing", "基于本机日志 · 可自定义单价与月费"), UiFonts.Main, 10.0, FontWeights.Normal, mutedFg);
             note.HorizontalAlignment = HorizontalAlignment.Left;
             note.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(note);
 
-            TextBlock link = MakeText("编辑配置 ↗", UiFonts.Main, 10.5, FontWeights.Medium,
+            StackPanel links = new StackPanel();
+            links.Orientation = Orientation.Horizontal;
+            links.HorizontalAlignment = HorizontalAlignment.Right;
+            links.VerticalAlignment = VerticalAlignment.Center;
+
+            TextBlock shareLink = MakeText(L10n.T("Share Card ↗", "战报卡 ↗"), UiFonts.Main, 10.4, FontWeights.SemiBold,
+                _pal.IsLight ? Color.FromRgb(109, 40, 217) : Color.FromRgb(196, 181, 253));
+            shareLink.Cursor = Cursors.Hand;
+            shareLink.Margin = new Thickness(0, 0, 10, 0);
+            shareLink.ToolTip = L10n.T("Export privacy-safe 30-day ROI Burn Card PNG", "一键导出隐私脱敏的 30 天算力回本战报卡 PNG");
+            shareLink.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (ExportCardRequested != null) ExportCardRequested();
+            };
+            links.Children.Add(shareLink);
+
+            TextBlock link = MakeText(L10n.T("Pricing ↗", "编辑配置 ↗"), UiFonts.Main, 10.4, FontWeights.Medium,
                 _pal.IsLight ? Color.FromRgb(37, 99, 235) : Color.FromRgb(96, 165, 250));
-            link.HorizontalAlignment = HorizontalAlignment.Right;
-            link.VerticalAlignment = VerticalAlignment.Center;
             link.Cursor = Cursors.Hand;
             link.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
             {
@@ -1230,19 +1407,18 @@ namespace AIQuotaBar
                 {
                 }
             };
-            g.Children.Add(link);
+            links.Children.Add(link);
+
+            g.Children.Add(links);
             return g;
         }
 
         private Grid BuildProviderHeader(ProviderQuota p, Border rightBadge)
         {
             Grid header = new Grid();
-            ColumnDefinition h0 = new ColumnDefinition();
-            h0.Width = GridLength.Auto;
-            ColumnDefinition h1 = new ColumnDefinition();
-            h1.Width = new GridLength(1, GridUnitType.Star);
-            ColumnDefinition h2 = new ColumnDefinition();
-            h2.Width = GridLength.Auto;
+            ColumnDefinition h0 = new ColumnDefinition(); h0.Width = GridLength.Auto;
+            ColumnDefinition h1 = new ColumnDefinition(); h1.Width = new GridLength(1, GridUnitType.Star);
+            ColumnDefinition h2 = new ColumnDefinition(); h2.Width = GridLength.Auto;
             header.ColumnDefinitions.Add(h0);
             header.ColumnDefinitions.Add(h1);
             header.ColumnDefinitions.Add(h2);
@@ -1281,7 +1457,8 @@ namespace AIQuotaBar
                     _pal.IsLight ? Color.FromRgb(180, 83, 9) : Color.FromRgb(252, 211, 77),
                     false);
             }
-            if (string.IsNullOrEmpty(p.PoolTag)) return null;
+            string tag = L10n.LocalizePoolTag(p.Id, p.PoolTag);
+            if (string.IsNullOrEmpty(tag)) return null;
 
             Color bg;
             Color fg;
@@ -1300,7 +1477,7 @@ namespace AIQuotaBar
                 bg = _pal.IsLight ? Color.FromRgb(255, 247, 237) : Color.FromArgb(42, 234, 88, 12);
                 fg = _pal.IsLight ? Color.FromRgb(194, 65, 12) : Color.FromRgb(253, 186, 116);
             }
-            return CreatePillTag(p.PoolTag, bg, fg, false);
+            return CreatePillTag(tag, bg, fg, false);
         }
 
         private Border CreatePillTag(string text, Color bg, Color fg, bool numericFont)
@@ -1326,14 +1503,16 @@ namespace AIQuotaBar
             int sev = ThemePalette.Severity(neck.RemainingPercent);
             if (sev == 0) return null;
 
-            string limitName = neck.WindowMinutes >= 1440 ? "周限额" : "5 小时限额";
-            string text = string.Format("{0}仅剩 {1}", limitName, TimeFormatter.FormatPercent(neck.RemainingPercent));
+            string limitName = neck.WindowMinutes >= 1440 ? L10n.T("7-day cap", "周限额") : L10n.T("5-hour cap", "5 小时限额");
+            string text = L10n.IsZh
+                ? string.Format("{0}仅剩 {1}", limitName, TimeFormatter.FormatPercent(neck.RemainingPercent))
+                : string.Format(CultureInfo.InvariantCulture, "{0} down to {1}", limitName, TimeFormatter.FormatPercent(neck.RemainingPercent));
             if (neck.HasResetTime && neck.ResetAtUnix > 0)
             {
                 string when = TimeFormatter.FormatResetDisplay(neck.ResetAtUnix, neck.WindowMinutes);
                 int paren = when.IndexOf(" (", StringComparison.Ordinal);
                 if (paren > 0) when = when.Substring(0, paren);
-                text += " · " + when + " 恢复";
+                text += L10n.IsZh ? (" · " + when + " 恢复") : (" · resets " + when);
             }
 
             Color bg;
@@ -1388,7 +1567,6 @@ namespace AIQuotaBar
             StackPanel sp = new StackPanel();
             sp.Margin = new Thickness(0, 0, 0, addGap ? 11 : 0);
 
-            // Compute time pacing benchmark for Feature #1
             bool hasPacing = false;
             double timeLeftPct = 0.0;
             double pacingMarkerFrac = 0.0;
@@ -1414,26 +1592,26 @@ namespace AIQuotaBar
 
                     if (w.WindowMinutes >= 9000 && timeLeftPct <= 30.0 && w.RemainingPercent >= 45.0)
                     {
-                        statusLabel = "可放开用";
+                        statusLabel = L10n.T("Surplus", "可放开用");
                         pacingChipText = statusLabel;
                         pacingBg = _pal.IsLight ? Color.FromRgb(238, 242, 255) : Color.FromArgb(45, 99, 102, 241);
                         pacingFg = _pal.IsLight ? Color.FromRgb(79, 70, 229) : Color.FromRgb(165, 180, 252);
                     }
                     else if (delta >= 10.0)
                     {
-                        statusLabel = "宽裕";
+                        statusLabel = L10n.T("Relaxed", "宽裕");
                         if (w.WindowMinutes >= 9000) pacingChipText = statusLabel;
                         pacingBg = _pal.IsLight ? Color.FromRgb(236, 253, 245) : Color.FromArgb(42, 16, 185, 129);
                         pacingFg = _pal.IsLight ? Color.FromRgb(4, 120, 87) : Color.FromRgb(110, 231, 183);
                     }
                     else if (delta <= -10.0)
                     {
-                        statusLabel = "偏快";
+                        statusLabel = L10n.T("Fast", "偏快");
                         if (w.WindowMinutes >= 9000)
                         {
                             if (w.RemainingPercent <= 2.0)
                             {
-                                pacingChipText = "即将耗尽";
+                                pacingChipText = L10n.T("Near zero", "即将耗尽");
                             }
                             else if (w.UsedPercent >= 10.0 && elapsedHours >= 2.0)
                             {
@@ -1441,17 +1619,21 @@ namespace AIQuotaBar
                                 if (runwayHrs < leftSec / 3600.0)
                                 {
                                     pacingChipText = runwayHrs >= 24.0
-                                        ? string.Format(CultureInfo.InvariantCulture, "约{0:0.#}天见底", runwayHrs / 24.0)
-                                        : string.Format(CultureInfo.InvariantCulture, "约{0:0}h见底", Math.Max(1.0, Math.Round(runwayHrs)));
+                                        ? (L10n.IsZh
+                                            ? string.Format(CultureInfo.InvariantCulture, "约{0:0.#}天见底", runwayHrs / 24.0)
+                                            : string.Format(CultureInfo.InvariantCulture, "~{0:0.#}d left", runwayHrs / 24.0))
+                                        : (L10n.IsZh
+                                            ? string.Format(CultureInfo.InvariantCulture, "约{0:0}h见底", Math.Max(1.0, Math.Round(runwayHrs)))
+                                            : string.Format(CultureInfo.InvariantCulture, "~{0:0}h left", Math.Max(1.0, Math.Round(runwayHrs))));
                                 }
                                 else
                                 {
-                                    pacingChipText = "偏快";
+                                    pacingChipText = statusLabel;
                                 }
                             }
                             else
                             {
-                                pacingChipText = "偏快";
+                                pacingChipText = statusLabel;
                             }
                         }
                         pacingBg = _pal.IsLight ? Color.FromRgb(254, 242, 242) : Color.FromArgb(45, 239, 68, 68);
@@ -1459,16 +1641,15 @@ namespace AIQuotaBar
                     }
                     else
                     {
-                        statusLabel = "均衡";
+                        statusLabel = L10n.T("On Track", "均衡");
                         if (w.WindowMinutes >= 9000) pacingChipText = statusLabel;
                         pacingBg = _pal.IsLight ? Color.FromRgb(241, 245, 249) : Color.FromRgb(48, 54, 70);
                         pacingFg = _pal.IsLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184);
                     }
 
-                    pacingTooltip = string.Format(
-                        CultureInfo.InvariantCulture,
-                        "时间基准线：周期尚余 {0:0}% 时间 · 当前剩余 {1:0.#}%（{2} {3:+0.#;-0.#;0}%）",
-                        timeLeftPct, w.RemainingPercent, statusLabel, delta);
+                    pacingTooltip = L10n.IsZh
+                        ? string.Format(CultureInfo.InvariantCulture, "时间基准线：周期尚余 {0:0}% 时间 · 当前剩余 {1:0.#}%（{2} {3:+0.#;-0.#;0}%）", timeLeftPct, w.RemainingPercent, statusLabel, delta)
+                        : string.Format(CultureInfo.InvariantCulture, "Time pace: {0:0}% window left · {1:0.#}% quota left ({2} {3:+0.#;-0.#;0}%)", timeLeftPct, w.RemainingPercent, statusLabel, delta);
                 }
             }
 
@@ -1479,7 +1660,7 @@ namespace AIQuotaBar
             leftGroup.VerticalAlignment = VerticalAlignment.Center;
 
             TextBlock label = new TextBlock();
-            label.Text = w.Label;
+            label.Text = w.GetLocalizedLabel();
             label.FontSize = 11.8;
             label.Foreground = ThemePalette.B(_pal.IsLight ? Color.FromRgb(71, 85, 105) : Color.FromRgb(148, 163, 184));
             label.VerticalAlignment = VerticalAlignment.Center;
@@ -1515,7 +1696,7 @@ namespace AIQuotaBar
             {
                 Run resetRun = new Run(" · " + TimeFormatter.FormatResetDisplay(w.ResetAtUnix, w.WindowMinutes));
                 resetRun.FontFamily = UiFonts.Main;
-                resetRun.FontSize = 10.8;
+                resetRun.FontSize = 10.6;
                 resetRun.Foreground = ThemePalette.B(_pal.IsLight ? Color.FromRgb(148, 163, 184) : Color.FromRgb(100, 116, 139));
                 right.Inlines.Add(resetRun);
             }
@@ -1604,12 +1785,14 @@ namespace AIQuotaBar
             Button btn = new Button();
             btn.Tag = kind;
             btn.Height = 34;
-            btn.FontSize = 11.8;
+            btn.FontSize = 11.4;
             btn.FontWeight = FontWeights.Medium;
             btn.Cursor = Cursors.Hand;
             btn.BorderThickness = new Thickness(0);
             btn.Margin = new Thickness(0, 0, rightMargin ? 7 : 0, 0);
             btn.FocusVisualStyle = null;
+            TextOptions.SetTextRenderingMode(btn, TextRenderingMode.Grayscale);
+            TextOptions.SetTextFormattingMode(btn, TextFormattingMode.Ideal);
 
             ControlTemplate tpl = new ControlTemplate(typeof(Button));
             FrameworkElementFactory bd = new FrameworkElementFactory(typeof(Border));

@@ -55,7 +55,7 @@ namespace AIQuotaBar
             footer.Children.Add(leftLbl);
 
             TextBlock midLbl = new TextBlock();
-            midLbl.Text = "近 7 日峰值 " + TokenFormatter.FormatUsd(maxVal);
+            midLbl.Text = L10n.T("7d Peak ", "近 7 日峰值 ") + TokenFormatter.FormatUsd(maxVal);
             midLbl.FontFamily = UiFonts.Main;
             midLbl.FontSize = 9.5;
             midLbl.Foreground = ThemePalette.B(muted);
@@ -63,7 +63,7 @@ namespace AIQuotaBar
             footer.Children.Add(midLbl);
 
             TextBlock rightLbl = new TextBlock();
-            rightLbl.Text = "今日";
+            rightLbl.Text = L10n.T("Today", "今日");
             rightLbl.FontFamily = UiFonts.Main;
             rightLbl.FontSize = 9.5;
             rightLbl.Foreground = ThemePalette.B(muted);

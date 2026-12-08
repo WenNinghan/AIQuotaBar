@@ -29,6 +29,18 @@ namespace AIQuotaBar
             if (val > 100.0) val = 100.0;
             return val;
         }
+
+        public string GetLocalizedLabel()
+        {
+            if (WindowMinutes > 0) return L10n.WindowLabel(WindowMinutes);
+            return Label;
+        }
+
+        public string GetLocalizedShortLabel()
+        {
+            if (WindowMinutes > 0) return L10n.WindowShort(WindowMinutes);
+            return ShortLabel;
+        }
     }
 
     public class ProviderQuota
@@ -43,6 +55,8 @@ namespace AIQuotaBar
         public long FetchedAtUnix { get; set; }
         public bool IsCached { get; set; }
         public bool HasData { get; set; }
+        public bool IsDetected { get; set; }
+        public bool IsTelemetryOnly { get; set; }
         public string StatusMessage { get; set; }
         public ProviderUsageStats UsageStats { get; set; }
 
@@ -82,6 +96,8 @@ namespace AIQuotaBar
             copy.FetchedAtUnix = FetchedAtUnix;
             copy.IsCached = IsCached;
             copy.HasData = HasData;
+            copy.IsDetected = IsDetected;
+            copy.IsTelemetryOnly = IsTelemetryOnly;
             copy.StatusMessage = StatusMessage;
             if (PrimaryWindow != null)
             {
@@ -122,6 +138,13 @@ namespace AIQuotaBar
         public bool ShowRemaining { get; set; }
         public bool ShowTaskbarStrip { get; set; }
         public int RefreshIntervalSeconds { get; set; }
+        public string Language { get; set; }
+        public bool HideUninstalledProviders { get; set; }
+        public bool PrivacyMode { get; set; }
+        public bool EnableCodex { get; set; }
+        public bool EnableAntigravity { get; set; }
+        public bool EnableClaudeCode { get; set; }
+        public bool EnableCcSwitch { get; set; }
         public string AgyPath { get; set; }
         public string CodexHome { get; set; }
         public string ClaudeConfigDir { get; set; }
@@ -132,6 +155,13 @@ namespace AIQuotaBar
             ShowRemaining = true;
             ShowTaskbarStrip = true;
             RefreshIntervalSeconds = 300;
+            Language = "auto";
+            HideUninstalledProviders = true;
+            PrivacyMode = false;
+            EnableCodex = true;
+            EnableAntigravity = true;
+            EnableClaudeCode = true;
+            EnableCcSwitch = true;
             AgyPath = "";
             CodexHome = "";
             ClaudeConfigDir = "";
@@ -144,6 +174,7 @@ namespace AIQuotaBar
         public ProviderQuota Codex { get; set; }
         public ProviderQuota Antigravity { get; set; }
         public ProviderQuota Claude { get; set; }
+        public ProviderQuota ClaudeCode { get; set; }
         public GlobalAnalytics Analytics { get; set; }
         public long LastUpdatedUnix { get; set; }
 
@@ -152,6 +183,7 @@ namespace AIQuotaBar
             Codex = CreateDefaultCodex();
             Antigravity = CreateDefaultAntigravity();
             Claude = CreateDefaultClaude();
+            ClaudeCode = CreateDefaultClaudeCode();
             Analytics = new GlobalAnalytics();
         }
 
@@ -163,7 +195,7 @@ namespace AIQuotaBar
             q.PoolTag = "";
             q.AccentHex = "#0E9F7F";
             q.TrackHex = "#E5E7EB";
-            q.StatusMessage = "等待读取";
+            q.StatusMessage = L10n.T("Waiting to sync", "等待读取");
             return q;
         }
 
@@ -172,10 +204,10 @@ namespace AIQuotaBar
             ProviderQuota q = new ProviderQuota();
             q.Id = "antigravity";
             q.DisplayName = "Antigravity";
-            q.PoolTag = "Gemini 池";
+            q.PoolTag = L10n.T("Gemini Pool", "Gemini 池");
             q.AccentHex = "#7C3AED";
             q.TrackHex = "#E5E7EB";
-            q.StatusMessage = "等待读取";
+            q.StatusMessage = L10n.T("Waiting to sync", "等待读取");
             return q;
         }
 
@@ -184,19 +216,61 @@ namespace AIQuotaBar
             ProviderQuota q = new ProviderQuota();
             q.Id = "claude";
             q.DisplayName = "Claude";
-            q.PoolTag = "反重力池";
+            q.PoolTag = L10n.T("Antigravity Pool", "反重力池");
             q.AccentHex = "#D97757";
             q.TrackHex = "#E5E7EB";
-            q.StatusMessage = "等待读取";
+            q.StatusMessage = L10n.T("Waiting to sync", "等待读取");
+            return q;
+        }
+
+        public static ProviderQuota CreateDefaultClaudeCode()
+        {
+            ProviderQuota q = new ProviderQuota();
+            q.Id = "claude_code";
+            q.DisplayName = "Claude Code";
+            q.PoolTag = L10n.T("Local CLI", "本地 CLI");
+            q.AccentHex = "#EA580C";
+            q.TrackHex = "#E5E7EB";
+            q.IsTelemetryOnly = true;
+            q.StatusMessage = L10n.T("No local sessions found", "未找到本地会话");
             return q;
         }
 
         public List<ProviderQuota> AsList()
         {
             List<ProviderQuota> list = new List<ProviderQuota>();
-            list.Add(Codex);
-            list.Add(Antigravity);
-            list.Add(Claude);
+            if (Codex != null) list.Add(Codex);
+            if (Antigravity != null) list.Add(Antigravity);
+            if (Claude != null) list.Add(Claude);
+            return list;
+        }
+
+        // Auto-detect visible providers: hides uninstalled tools cleanly so Codex-only or
+        // Claude-Code-only users never see broken Antigravity cards.
+        public List<ProviderQuota> GetVisibleProviders(AppSettings settings)
+        {
+            bool hideMissing = settings == null || settings.HideUninstalledProviders;
+            bool enCodex = settings == null || settings.EnableCodex;
+            bool enAgy = settings == null || settings.EnableAntigravity;
+            bool enCc = settings == null || settings.EnableClaudeCode;
+
+            List<ProviderQuota> list = new List<ProviderQuota>();
+            if (enCodex && Codex != null && (!hideMissing || Codex.HasData || Codex.IsDetected))
+            {
+                list.Add(Codex);
+            }
+            if (enAgy && Antigravity != null && (!hideMissing || Antigravity.HasData || Antigravity.IsDetected))
+            {
+                list.Add(Antigravity);
+            }
+            if (enAgy && Claude != null && (!hideMissing || Claude.HasData || Claude.IsDetected))
+            {
+                list.Add(Claude);
+            }
+            if (enCc && ClaudeCode != null && (ClaudeCode.HasData || (!hideMissing && ClaudeCode.IsDetected)))
+            {
+                list.Add(ClaudeCode);
+            }
             return list;
         }
     }
@@ -245,9 +319,19 @@ namespace AIQuotaBar
                         if (loaded.AgyPath == null) loaded.AgyPath = "";
                         if (loaded.CodexHome == null) loaded.CodexHome = "";
                         if (loaded.ClaudeConfigDir == null) loaded.ClaudeConfigDir = "";
-                        if (loaded.RefreshIntervalSeconds < 30)
+                        if (string.IsNullOrEmpty(loaded.Language)) loaded.Language = "auto";
+                        if (loaded.RefreshIntervalSeconds < 30) loaded.RefreshIntervalSeconds = 300;
+                        // Backfill v2 boolean defaults when upgrading from v1.x settings.json
+                        if (json.IndexOf("HideUninstalledProviders", StringComparison.OrdinalIgnoreCase) < 0)
                         {
-                            loaded.RefreshIntervalSeconds = 300;
+                            loaded.HideUninstalledProviders = true;
+                        }
+                        if (json.IndexOf("EnableCodex", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            loaded.EnableCodex = true;
+                            loaded.EnableAntigravity = true;
+                            loaded.EnableClaudeCode = true;
+                            loaded.EnableCcSwitch = true;
                         }
                         return loaded;
                     }
@@ -287,10 +371,12 @@ namespace AIQuotaBar
                         if (snap.Codex == null) snap.Codex = QuotaSnapshot.CreateDefaultCodex();
                         if (snap.Antigravity == null) snap.Antigravity = QuotaSnapshot.CreateDefaultAntigravity();
                         if (snap.Claude == null) snap.Claude = QuotaSnapshot.CreateDefaultClaude();
+                        if (snap.ClaudeCode == null) snap.ClaudeCode = QuotaSnapshot.CreateDefaultClaudeCode();
                         if (snap.Analytics == null) snap.Analytics = new GlobalAnalytics();
-                        if (snap.Codex.HasData) snap.Codex.IsCached = true;
-                        if (snap.Antigravity.HasData) snap.Antigravity.IsCached = true;
-                        if (snap.Claude.HasData) snap.Claude.IsCached = true;
+                        if (snap.Codex.HasData) { snap.Codex.IsCached = true; snap.Codex.IsDetected = true; }
+                        if (snap.Antigravity.HasData) { snap.Antigravity.IsCached = true; snap.Antigravity.IsDetected = true; }
+                        if (snap.Claude.HasData) { snap.Claude.IsCached = true; snap.Claude.IsDetected = true; }
+                        if (snap.ClaudeCode.HasData) { snap.ClaudeCode.IsCached = true; snap.ClaudeCode.IsDetected = true; }
                         return snap;
                     }
                 }

@@ -44,32 +44,38 @@ namespace AIQuotaBar
         {
             if (fetchedAtUnix <= 0)
             {
-                return "缓存";
+                return L10n.T("Cached", "缓存");
             }
             long diff = NowUnix() - fetchedAtUnix;
             if (diff < 60)
             {
-                return "缓存 · 刚刚";
+                return L10n.T("Cached · just now", "缓存 · 刚刚");
             }
             long mins = diff / 60;
             if (mins < 60)
             {
-                return string.Format("缓存 · {0}分钟前", mins);
+                return L10n.IsZh
+                    ? string.Format("缓存 · {0}分钟前", mins)
+                    : string.Format(CultureInfo.InvariantCulture, "Cached · {0}m ago", mins);
             }
             long hours = mins / 60;
             if (hours < 24)
             {
-                return string.Format("缓存 · {0}小时前", hours);
+                return L10n.IsZh
+                    ? string.Format("缓存 · {0}小时前", hours)
+                    : string.Format(CultureInfo.InvariantCulture, "Cached · {0}h ago", hours);
             }
             long days = hours / 24;
-            return string.Format("缓存 · {0}天前", days);
+            return L10n.IsZh
+                ? string.Format("缓存 · {0}天前", days)
+                : string.Format(CultureInfo.InvariantCulture, "Cached · {0}d ago", days);
         }
 
         public static string FormatResetDisplay(long resetAtUnix, int windowMinutes)
         {
             if (resetAtUnix <= 0)
             {
-                return "未知";
+                return L10n.T("Unknown", "未知");
             }
             DateTime localReset = FromUnixSecondsLocal(resetAtUnix);
             DateTime nowLocal = DateTime.Now;
@@ -82,8 +88,11 @@ namespace AIQuotaBar
             }
             else if (windowMinutes >= 9000 && diff.TotalDays > 0 && diff.TotalDays <= 6.5)
             {
-                string[] weekdays = new string[] { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
-                timePart = string.Format("{0} {1}", weekdays[(int)localReset.DayOfWeek], localReset.ToString("HH:mm", CultureInfo.InvariantCulture));
+                timePart = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} {1}",
+                    L10n.WeekdayShort(localReset.DayOfWeek),
+                    localReset.ToString("HH:mm", CultureInfo.InvariantCulture));
             }
             else
             {
@@ -92,7 +101,7 @@ namespace AIQuotaBar
 
             if (diff.TotalSeconds <= 0)
             {
-                return string.Format("{0} (已重置)", timePart);
+                return string.Format("{0} ({1})", timePart, L10n.T("Reset", "已重置"));
             }
 
             int totalMins = (int)Math.Ceiling(diff.TotalMinutes);
@@ -103,25 +112,25 @@ namespace AIQuotaBar
             string dur;
             if (days > 0)
             {
-                dur = string.Format("{0}d{1}h", days, hours);
+                dur = string.Format(CultureInfo.InvariantCulture, "{0}d{1}h", days, hours);
             }
             else if (hours > 0)
             {
-                dur = string.Format("{0}h{1}m", hours, mins);
+                dur = string.Format(CultureInfo.InvariantCulture, "{0}h{1}m", hours, mins);
             }
             else
             {
-                dur = string.Format("{0}m", mins);
+                dur = string.Format(CultureInfo.InvariantCulture, "{0}m", mins);
             }
 
-            return string.Format("{0} ({1})", timePart, dur);
+            return string.Format(CultureInfo.InvariantCulture, "{0} ({1})", timePart, dur);
         }
 
         public static string FormatTaskbarResetLine(QuotaWindow w, bool isCached)
         {
             if (w == null || !w.HasResetTime || w.ResetAtUnix <= 0)
             {
-                return isCached ? "缓存" : "";
+                return isCached ? L10n.T("Cached", "缓存") : "";
             }
             DateTime localReset = FromUnixSecondsLocal(w.ResetAtUnix);
             DateTime nowLocal = DateTime.Now;
@@ -129,22 +138,21 @@ namespace AIQuotaBar
             string text;
             if (localReset <= nowLocal)
             {
-                text = "已重置";
+                text = L10n.T("Reset", "已重置");
             }
             else if (localReset.Date == nowLocal.Date)
             {
-                text = isCached ? clock : clock + " 重置";
+                text = isCached ? clock : (L10n.IsZh ? clock + " 重置" : "Resets " + clock);
             }
             else if ((localReset - nowLocal).TotalDays <= 6.5)
             {
-                string[] weekdays = new string[] { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
-                text = weekdays[(int)localReset.DayOfWeek] + " " + clock;
+                text = L10n.WeekdayShort(localReset.DayOfWeek) + " " + clock;
             }
             else
             {
                 text = localReset.ToString("MM/dd HH:mm", CultureInfo.InvariantCulture);
             }
-            return isCached ? "缓存 " + text : text;
+            return isCached ? (L10n.T("Cached ", "缓存 ") + text) : text;
         }
     }
 
@@ -158,8 +166,10 @@ namespace AIQuotaBar
                 List<string> sessionDirs = GetCandidateSessionDirs(configuredCodexHome);
                 if (sessionDirs.Count == 0)
                 {
-                    return BuildFallback(fallback, q, "未找到 Codex 会话日志");
+                    q.IsDetected = false;
+                    return BuildFallback(fallback, q, L10n.T("No Codex session logs found", "未找到 Codex 会话日志"));
                 }
+                q.IsDetected = true;
 
                 List<FileInfo> files = new List<FileInfo>();
                 for (int d = 0; d < sessionDirs.Count; d++)
@@ -168,7 +178,7 @@ namespace AIQuotaBar
                 }
                 if (files.Count == 0)
                 {
-                    return BuildFallback(fallback, q, "暂无 Codex 会话记录");
+                    return BuildFallback(fallback, q, L10n.T("No Codex sessions yet", "暂无 Codex 会话记录"));
                 }
 
                 files.Sort(delegate(FileInfo a, FileInfo b)
@@ -188,11 +198,13 @@ namespace AIQuotaBar
                     string planType = "";
                     long eventUnix = TimeFormatter.ToUnixSeconds(fi.LastWriteTimeUtc);
 
-                    if (TryParseLatestRateLimits(fi.FullName, ser, out foundPrimary, out foundSecondary, out planType, ref eventUnix))
+                    string[] lines = ReadLinesShared(fi.FullName);
+                    if (TryParseLatestRateLimitsFromLines(lines, ser, out foundPrimary, out foundSecondary, out planType, ref eventUnix))
                     {
                         q.PrimaryWindow = foundPrimary;
                         q.SecondaryWindow = foundSecondary;
                         q.HasData = true;
+                        q.IsDetected = true;
                         q.FetchedAtUnix = eventUnix > 0 ? eventUnix : TimeFormatter.ToUnixSeconds(fi.LastWriteTimeUtc);
                         if (!string.IsNullOrEmpty(planType))
                         {
@@ -202,17 +214,32 @@ namespace AIQuotaBar
                         long nowUnix = TimeFormatter.NowUnix();
                         bool isExpired = foundPrimary != null && foundPrimary.HasResetTime && foundPrimary.ResetAtUnix <= nowUnix;
                         q.IsCached = isExpired;
-                        q.StatusMessage = isExpired ? "会话已过重置点" : "实时";
+                        q.StatusMessage = isExpired ? L10n.T("Past reset window", "会话已过重置点") : L10n.T("Live", "实时");
                         return q;
                     }
                 }
 
-                return BuildFallback(fallback, q, "日志中未包含 rate_limits");
+                return BuildFallback(fallback, q, L10n.T("No rate_limits in recent logs", "日志中未包含 rate_limits"));
             }
             catch (Exception ex)
             {
-                return BuildFallback(fallback, q, "读取失败: " + ex.Message);
+                return BuildFallback(fallback, q, L10n.T("Read error: ", "读取失败: ") + ex.Message);
             }
+        }
+
+        internal static string[] ReadLinesShared(string path)
+        {
+            List<string> list = new List<string>();
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+            {
+                string line;
+                while ((line = sr.ReadLine()) != null)
+                {
+                    list.Add(line);
+                }
+            }
+            return list.ToArray();
         }
 
         internal static List<string> GetCandidateSessionDirs(string configuredCodexHome)
@@ -259,6 +286,7 @@ namespace AIQuotaBar
             {
                 ProviderQuota cached = fallback.Clone();
                 cached.IsCached = true;
+                cached.IsDetected = true;
                 cached.StatusMessage = reason;
                 return cached;
             }
@@ -287,8 +315,8 @@ namespace AIQuotaBar
             }
         }
 
-        private static bool TryParseLatestRateLimits(
-            string path,
+        internal static bool TryParseLatestRateLimitsFromLines(
+            string[] lines,
             JavaScriptSerializer ser,
             out QuotaWindow primaryWin,
             out QuotaWindow secondaryWin,
@@ -298,8 +326,13 @@ namespace AIQuotaBar
             primaryWin = null;
             secondaryWin = null;
             planType = "";
+            if (lines == null || lines.Length == 0) return false;
+            if (ser == null)
+            {
+                ser = new JavaScriptSerializer();
+                ser.MaxJsonLength = 32 * 1024 * 1024;
+            }
 
-            string[] lines = File.ReadAllLines(path, Encoding.UTF8);
             for (int idx = lines.Length - 1; idx >= 0; idx--)
             {
                 string line = lines[idx];
@@ -397,26 +430,8 @@ namespace AIQuotaBar
             w.RemainingPercent = 100.0 - usedPct;
             w.ResetAtUnix = resetsAt;
             w.HasResetTime = hasReset;
-            if (windowMins >= 9000)
-            {
-                w.Label = "7 天";
-                w.ShortLabel = "周";
-            }
-            else if (windowMins >= 250 && windowMins <= 360)
-            {
-                w.Label = "5 小时";
-                w.ShortLabel = "5h";
-            }
-            else if (windowMins >= 1440)
-            {
-                w.Label = string.Format("{0} 天", (int)Math.Round(windowMins / 1440.0));
-                w.ShortLabel = "天";
-            }
-            else
-            {
-                w.Label = string.Format("{0} 小时", Math.Max(1, (int)Math.Round(windowMins / 60.0)));
-                w.ShortLabel = string.Format("{0}h", Math.Max(1, (int)Math.Round(windowMins / 60.0)));
-            }
+            w.Label = L10n.WindowLabel(windowMins);
+            w.ShortLabel = L10n.WindowShort(windowMins);
             return w;
         }
 
@@ -446,6 +461,48 @@ namespace AIQuotaBar
             {
                 return false;
             }
+        }
+    }
+
+    public static class ClaudeCodeProvider
+    {
+        public static List<string> GetCandidateProjectDirs(string configuredClaudeDir)
+        {
+            List<string> homes = new List<string>();
+            if (!string.IsNullOrEmpty(configuredClaudeDir) && configuredClaudeDir.Trim().Length > 0)
+            {
+                homes.Add(configuredClaudeDir.Trim());
+            }
+            string envProc = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (!string.IsNullOrEmpty(envProc) && envProc.Trim().Length > 0) homes.Add(envProc.Trim());
+            string envUser = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR", EnvironmentVariableTarget.User);
+            if (!string.IsNullOrEmpty(envUser) && envUser.Trim().Length > 0) homes.Add(envUser.Trim());
+            homes.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<string> dirs = new List<string>();
+            for (int i = 0; i < homes.Count; i++)
+            {
+                string proj = Path.Combine(homes[i], "projects");
+                if (Directory.Exists(proj) && seen.Add(proj))
+                {
+                    dirs.Add(proj);
+                }
+            }
+            return dirs;
+        }
+
+        public static ProviderQuota CreateDetectedShell(string configuredClaudeDir)
+        {
+            ProviderQuota q = QuotaSnapshot.CreateDefaultClaudeCode();
+            List<string> dirs = GetCandidateProjectDirs(configuredClaudeDir);
+            q.IsDetected = dirs.Count > 0;
+            q.IsTelemetryOnly = true;
+            if (q.IsDetected)
+            {
+                q.StatusMessage = L10n.T("Scanning local Claude Code logs", "正在读取 Claude Code 本地日志");
+            }
+            return q;
         }
     }
 
@@ -505,10 +562,16 @@ namespace AIQuotaBar
             string resolvedAgy = ResolveAgyPath(agyPath);
             if (string.IsNullOrEmpty(resolvedAgy) || !File.Exists(resolvedAgy))
             {
-                outGemini = UseFallback(fallbackGemini, outGemini, "未找到 agy.exe，请安装 Antigravity CLI");
-                outClaude = UseFallback(fallbackClaude, outClaude, "未找到 agy.exe，请安装 Antigravity CLI");
+                outGemini.IsDetected = false;
+                outClaude.IsDetected = false;
+                string notFound = L10n.T("agy.exe not found (Antigravity CLI optional)", "未找到 agy.exe（Antigravity CLI 可选）");
+                outGemini = UseFallback(fallbackGemini, outGemini, notFound);
+                outClaude = UseFallback(fallbackClaude, outClaude, notFound);
                 return;
             }
+
+            outGemini.IsDetected = true;
+            outClaude.IsDetected = true;
 
             try
             {
@@ -530,112 +593,168 @@ namespace AIQuotaBar
                 psi.EnvironmentVariables["TEMP"] = tmpDir;
                 psi.EnvironmentVariables["TMP"] = tmpDir;
 
-                string stdoutText = "";
-                string stderrText = "";
+                StringBuilder stdoutSb = new StringBuilder();
+                StringBuilder stderrSb = new StringBuilder();
+                object outLock = new object();
+                object errLock = new object();
                 int exitCode = -1;
 
-                using (Process proc = Process.Start(psi))
+                using (Process proc = new Process())
                 {
-                    if (proc == null)
+                    proc.StartInfo = psi;
+                    proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
                     {
-                        outGemini = UseFallback(fallbackGemini, outGemini, "启动 agy 失败");
-                        outClaude = UseFallback(fallbackClaude, outClaude, "启动 agy 失败");
+                        if (e.Data != null)
+                        {
+                            lock (outLock) { stdoutSb.AppendLine(e.Data); }
+                        }
+                    };
+                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null)
+                        {
+                            lock (errLock) { stderrSb.AppendLine(e.Data); }
+                        }
+                    };
+
+                    if (!proc.Start())
+                    {
+                        string startErr = L10n.T("Failed to launch agy", "启动 agy 失败");
+                        outGemini = UseFallback(fallbackGemini, outGemini, startErr);
+                        outClaude = UseFallback(fallbackClaude, outClaude, startErr);
                         return;
                     }
 
-                    stdoutText = proc.StandardOutput.ReadToEnd();
-                    stderrText = proc.StandardError.ReadToEnd();
+                    // Async dual-stream reads prevent classic stdout/stderr pipe deadlocks.
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+
                     if (!proc.WaitForExit(25000))
                     {
                         try { proc.Kill(); } catch { }
-                        outGemini = UseFallback(fallbackGemini, outGemini, "查询超时");
-                        outClaude = UseFallback(fallbackClaude, outClaude, "查询超时");
+                        string timeoutErr = L10n.T("Query timed out (25s)", "查询超时");
+                        outGemini = UseFallback(fallbackGemini, outGemini, timeoutErr);
+                        outClaude = UseFallback(fallbackClaude, outClaude, timeoutErr);
                         return;
                     }
+                    // Parameterless WaitForExit guarantees async stdout/stderr events have drained.
+                    proc.WaitForExit();
                     exitCode = proc.ExitCode;
                 }
 
-                if (exitCode != 0 || string.IsNullOrEmpty(stdoutText))
+                string stdoutText;
+                string stderrText;
+                lock (outLock) { stdoutText = stdoutSb.ToString(); }
+                lock (errLock) { stderrText = stderrSb.ToString(); }
+
+                if (exitCode != 0 || string.IsNullOrEmpty(stdoutText.Trim()))
                 {
-                    string err = string.IsNullOrEmpty(stderrText) ? "agy 返回空输出" : stderrText.Trim();
+                    string err = string.IsNullOrEmpty(stderrText.Trim())
+                        ? L10n.T("agy returned empty output", "agy 返回空输出")
+                        : stderrText.Trim();
                     outGemini = UseFallback(fallbackGemini, outGemini, err);
                     outClaude = UseFallback(fallbackClaude, outClaude, err);
                     return;
                 }
 
-                int jsonStart = stdoutText.IndexOf('{');
-                if (jsonStart < 0)
+                ProviderQuota parsedGem;
+                ProviderQuota parsedClaude;
+                string parseErr;
+                if (!TryParseUsageJson(stdoutText, out parsedGem, out parsedClaude, out parseErr))
                 {
-                    outGemini = UseFallback(fallbackGemini, outGemini, "agy 输出非 JSON");
-                    outClaude = UseFallback(fallbackClaude, outClaude, "agy 输出非 JSON");
+                    outGemini = UseFallback(fallbackGemini, outGemini, parseErr);
+                    outClaude = UseFallback(fallbackClaude, outClaude, parseErr);
                     return;
                 }
 
-                string jsonStr = stdoutText.Substring(jsonStart);
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = 16 * 1024 * 1024;
-                Dictionary<string, object> root = ser.DeserializeObject(jsonStr) as Dictionary<string, object>;
-                if (root == null)
-                {
-                    outGemini = UseFallback(fallbackGemini, outGemini, "JSON 解析失败");
-                    outClaude = UseFallback(fallbackClaude, outClaude, "JSON 解析失败");
-                    return;
-                }
-
-                Dictionary<string, object> cmd = CodexProvider.GetDict(root, "command");
-                Dictionary<string, object> data = CodexProvider.GetDict(cmd, "data");
-                if (data == null)
-                {
-                    outGemini = UseFallback(fallbackGemini, outGemini, "缺少 command.data");
-                    outClaude = UseFallback(fallbackClaude, outClaude, "缺少 command.data");
-                    return;
-                }
-
-                object groupsObj;
-                if (!data.TryGetValue("groups", out groupsObj) || !(groupsObj is object[]))
-                {
-                    outGemini = UseFallback(fallbackGemini, outGemini, "缺少 groups");
-                    outClaude = UseFallback(fallbackClaude, outClaude, "缺少 groups");
-                    return;
-                }
-
-                long nowUnix = TimeFormatter.NowUnix();
-                object[] groups = (object[])groupsObj;
-                for (int i = 0; i < groups.Length; i++)
-                {
-                    Dictionary<string, object> grp = groups[i] as Dictionary<string, object>;
-                    if (grp == null) continue;
-                    string gName = GetString(grp, "name");
-                    string lower = gName.ToLowerInvariant();
-
-                    QuotaWindow win5h = null;
-                    QuotaWindow win7d = null;
-                    ParseGroupBuckets(grp, out win5h, out win7d);
-
-                    if (lower.Contains("gemini"))
-                    {
-                        ApplyWindows(outGemini, win5h, win7d, nowUnix);
-                    }
-                    else if (lower.Contains("claude"))
-                    {
-                        ApplyWindows(outClaude, win5h, win7d, nowUnix);
-                    }
-                }
-
-                if (!outGemini.HasData)
-                {
-                    outGemini = UseFallback(fallbackGemini, outGemini, "未返回 Gemini 池数据");
-                }
-                if (!outClaude.HasData)
-                {
-                    outClaude = UseFallback(fallbackClaude, outClaude, "未返回 Claude 池数据");
-                }
+                parsedGem.IsDetected = true;
+                parsedClaude.IsDetected = true;
+                outGemini = parsedGem.HasData
+                    ? parsedGem
+                    : UseFallback(fallbackGemini, parsedGem, L10n.T("Gemini pool missing in output", "未返回 Gemini 池数据"));
+                outClaude = parsedClaude.HasData
+                    ? parsedClaude
+                    : UseFallback(fallbackClaude, parsedClaude, L10n.T("Claude pool missing in output", "未返回 Claude 池数据"));
             }
             catch (Exception ex)
             {
-                outGemini = UseFallback(fallbackGemini, outGemini, "异常: " + ex.Message);
-                outClaude = UseFallback(fallbackClaude, outClaude, "异常: " + ex.Message);
+                string err = L10n.T("Error: ", "异常: ") + ex.Message;
+                outGemini = UseFallback(fallbackGemini, outGemini, err);
+                outClaude = UseFallback(fallbackClaude, outClaude, err);
             }
+        }
+
+        internal static bool TryParseUsageJson(
+            string stdoutText,
+            out ProviderQuota outGemini,
+            out ProviderQuota outClaude,
+            out string error)
+        {
+            outGemini = QuotaSnapshot.CreateDefaultAntigravity();
+            outClaude = QuotaSnapshot.CreateDefaultClaude();
+            error = "";
+
+            if (string.IsNullOrEmpty(stdoutText))
+            {
+                error = L10n.T("Empty output", "空输出");
+                return false;
+            }
+
+            int jsonStart = stdoutText.IndexOf('{');
+            if (jsonStart < 0)
+            {
+                error = L10n.T("Non-JSON output from agy", "agy 输出非 JSON");
+                return false;
+            }
+
+            string jsonStr = stdoutText.Substring(jsonStart);
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = 16 * 1024 * 1024;
+            Dictionary<string, object> root = ser.DeserializeObject(jsonStr) as Dictionary<string, object>;
+            if (root == null)
+            {
+                error = L10n.T("JSON parse failed", "JSON 解析失败");
+                return false;
+            }
+
+            Dictionary<string, object> cmd = CodexProvider.GetDict(root, "command");
+            Dictionary<string, object> data = CodexProvider.GetDict(cmd, "data");
+            if (data == null)
+            {
+                error = L10n.T("Missing command.data", "缺少 command.data");
+                return false;
+            }
+
+            object groupsObj;
+            if (!data.TryGetValue("groups", out groupsObj) || !(groupsObj is object[]))
+            {
+                error = L10n.T("Missing groups", "缺少 groups");
+                return false;
+            }
+
+            long nowUnix = TimeFormatter.NowUnix();
+            object[] groups = (object[])groupsObj;
+            for (int i = 0; i < groups.Length; i++)
+            {
+                Dictionary<string, object> grp = groups[i] as Dictionary<string, object>;
+                if (grp == null) continue;
+                string gName = GetString(grp, "name");
+                string lower = gName.ToLowerInvariant();
+
+                QuotaWindow win5h = null;
+                QuotaWindow win7d = null;
+                ParseGroupBuckets(grp, out win5h, out win7d);
+
+                if (lower.Contains("gemini"))
+                {
+                    ApplyWindows(outGemini, win5h, win7d, nowUnix);
+                }
+                else if (lower.Contains("claude"))
+                {
+                    ApplyWindows(outClaude, win5h, win7d, nowUnix);
+                }
+            }
+            return true;
         }
 
         private static void ApplyWindows(ProviderQuota target, QuotaWindow win5h, QuotaWindow win7d, long nowUnix)
@@ -644,9 +763,10 @@ namespace AIQuotaBar
             target.PrimaryWindow = win5h != null ? win5h : win7d;
             target.SecondaryWindow = win5h != null ? win7d : null;
             target.HasData = true;
+            target.IsDetected = true;
             target.IsCached = false;
             target.FetchedAtUnix = nowUnix;
-            target.StatusMessage = "实时";
+            target.StatusMessage = L10n.T("Live", "实时");
         }
 
         private static void ParseGroupBuckets(Dictionary<string, object> grp, out QuotaWindow win5h, out QuotaWindow win7d)
@@ -696,15 +816,15 @@ namespace AIQuotaBar
                 if (windowStr == "5h" || windowStr.Contains("5"))
                 {
                     w.WindowMinutes = 300;
-                    w.Label = "5 小时";
-                    w.ShortLabel = "5h";
+                    w.Label = L10n.WindowLabel(300);
+                    w.ShortLabel = L10n.WindowShort(300);
                     win5h = w;
                 }
                 else
                 {
                     w.WindowMinutes = 10080;
-                    w.Label = "7 天";
-                    w.ShortLabel = "周";
+                    w.Label = L10n.WindowLabel(10080);
+                    w.ShortLabel = L10n.WindowShort(10080);
                     win7d = w;
                 }
             }
@@ -716,6 +836,7 @@ namespace AIQuotaBar
             {
                 ProviderQuota cached = fallback.Clone();
                 cached.IsCached = true;
+                cached.IsDetected = true;
                 cached.StatusMessage = reason;
                 return cached;
             }

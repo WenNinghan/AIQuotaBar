@@ -1,0 +1,68 @@
+name: Build, Test & Release
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build single-file native AIQuotaBar.exe
+        shell: pwsh
+        run: .\build.ps1
+
+      - name: Run C# unit & rendering test suite
+        shell: pwsh
+        run: .\run_tests.ps1
+
+      - name: Smoke-test offscreen demo & Burn Card export
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD ".tmp\ci-preview"
+          $p = Start-Process -FilePath "$PWD\AIQuotaBar.exe" -ArgumentList "--render-demo `"$out`" --lang en" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Demo render failed with $($p.ExitCode)" }
+          foreach ($f in @("hero.png","popup.png","popup_stats.png","strip.png","burn_card.png")) {
+            $fp = Join-Path $out $f
+            if (-not (Test-Path $fp)) { throw "Missing rendered asset: $f" }
+          }
+
+      - name: Package release archive & SHA256SUMS
+        shell: pwsh
+        run: |
+          $dist = Join-Path $PWD "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "$PWD\AIQuotaBar.exe" "$dist\AIQuotaBar.exe"
+          Compress-Archive -Path "$PWD\AIQuotaBar.exe", "$PWD\LICENSE", "$PWD\README.md" -DestinationPath "$dist\AIQuotaBar-win-x64.zip" -Force
+          $h1 = (Get-FileHash "$dist\AIQuotaBar.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $h2 = (Get-FileHash "$dist\AIQuotaBar-win-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$h1  AIQuotaBar.exe",
+            "$h2  AIQuotaBar-win-x64.zip"
+          ) | Set-Content -Path "$dist\SHA256SUMS.txt" -Encoding ASCII
+          Get-Content "$dist\SHA256SUMS.txt"
+
+      - name: Upload CI build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIQuotaBar-win-x64
+          path: dist/*
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/AIQuotaBar.exe
+            dist/AIQuotaBar-win-x64.zip
+            dist/SHA256SUMS.txt

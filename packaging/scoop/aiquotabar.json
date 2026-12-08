@@ -1,0 +1,31 @@
+{
+    "version": "2.0.0",
+    "description": "Ultra-lightweight (~180 KB) native Windows taskbar HUD for Claude Code, Codex, and AI coding token burn, 5h/7d pacing, and 30-day ROI.",
+    "homepage": "https://github.com/WenNinghan/AIQuotaBar",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/WenNinghan/AIQuotaBar/releases/download/v2.0.0/AIQuotaBar-win-x64.zip",
+            "hash": "REPLACE_WITH_RELEASE_ZIP_SHA256"
+        }
+    },
+    "bin": "AIQuotaBar.exe",
+    "shortcuts": [
+        [
+            "AIQuotaBar.exe",
+            "AIQuotaBar"
+        ]
+    ],
+    "persist": "data",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/WenNinghan/AIQuotaBar/releases/download/v$version/AIQuotaBar-win-x64.zip",
+                "hash": {
+                    "url": "$baseurl/SHA256SUMS.txt"
+                }
+            }
+        }
+    }
+}

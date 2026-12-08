@@ -34,37 +34,37 @@ namespace AIQuotaBar
         public string Note { get; set; }
         public double CodexMonthlyPlanUsd { get; set; }
         public double AntigravityMonthlyPlanUsd { get; set; }
+        public double ClaudeCodeMonthlyPlanUsd { get; set; }
         public List<ModelPriceRule> Rules { get; set; }
 
         public PricingConfig()
         {
-            Note = "USD per 1M tokens & monthly subscription fee for 30-day ROI calculation.";
+            Note = "USD per 1M tokens & monthly subscription fees for 30-day ROI calculation.";
             CodexMonthlyPlanUsd = 200.0;
             AntigravityMonthlyPlanUsd = 20.0;
+            ClaudeCodeMonthlyPlanUsd = 0.0;
             Rules = new List<ModelPriceRule>();
         }
 
         public static PricingConfig CreateDefault()
         {
             PricingConfig cfg = new PricingConfig();
-            // Anthropic Claude models
+            // Anthropic Claude public models
             cfg.Rules.Add(new ModelPriceRule("opus", 5.00, 0.50, 25.00));
             cfg.Rules.Add(new ModelPriceRule("sonnet", 3.00, 0.30, 15.00));
             cfg.Rules.Add(new ModelPriceRule("haiku", 1.00, 0.10, 5.00));
-            cfg.Rules.Add(new ModelPriceRule("claude", 5.00, 0.50, 25.00));
-            // Google Gemini / Antigravity models
-            cfg.Rules.Add(new ModelPriceRule("neon", 2.00, 0.20, 12.00));
-            cfg.Rules.Add(new ModelPriceRule("carbon", 2.00, 0.20, 12.00));
+            cfg.Rules.Add(new ModelPriceRule("claude", 3.00, 0.30, 15.00));
+            // Google Gemini public models
+            cfg.Rules.Add(new ModelPriceRule("gemini-2.5-pro", 2.00, 0.20, 12.00));
             cfg.Rules.Add(new ModelPriceRule("pro", 2.00, 0.20, 12.00));
-            cfg.Rules.Add(new ModelPriceRule("hydrogen", 0.50, 0.05, 3.00));
-            cfg.Rules.Add(new ModelPriceRule("argon", 0.50, 0.05, 3.00));
             cfg.Rules.Add(new ModelPriceRule("flash", 0.50, 0.05, 3.00));
             cfg.Rules.Add(new ModelPriceRule("gemini", 1.25, 0.125, 8.00));
-            // OpenAI Codex / GPT models
+            // OpenAI Codex / GPT public models
             cfg.Rules.Add(new ModelPriceRule("gpt-5", 2.50, 0.25, 15.00));
-            cfg.Rules.Add(new ModelPriceRule("gpt-6", 2.50, 0.25, 15.00));
+            cfg.Rules.Add(new ModelPriceRule("gpt-4", 2.50, 0.25, 10.00));
+            cfg.Rules.Add(new ModelPriceRule("o3", 2.00, 0.50, 8.00));
+            cfg.Rules.Add(new ModelPriceRule("o4", 1.10, 0.275, 4.40));
             cfg.Rules.Add(new ModelPriceRule("codex", 2.50, 0.25, 15.00));
-            cfg.Rules.Add(new ModelPriceRule("astra", 2.50, 0.25, 15.00));
             cfg.Rules.Add(new ModelPriceRule("gpt", 2.50, 0.25, 15.00));
             // Fallback
             cfg.Rules.Add(new ModelPriceRule("*", 2.00, 0.20, 10.00));
@@ -145,9 +145,10 @@ namespace AIQuotaBar
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("{");
-            sb.AppendLine("  \"Note\": \"USD per 1M tokens & monthly subscription fee for 30-day ROI calculation.\",");
+            sb.AppendLine("  \"Note\": \"USD per 1M tokens & monthly subscription fees for 30-day ROI calculation.\",");
             sb.AppendFormat(CultureInfo.InvariantCulture, "  \"CodexMonthlyPlanUsd\": {0:0.##},\r\n", cfg.CodexMonthlyPlanUsd);
             sb.AppendFormat(CultureInfo.InvariantCulture, "  \"AntigravityMonthlyPlanUsd\": {0:0.##},\r\n", cfg.AntigravityMonthlyPlanUsd);
+            sb.AppendFormat(CultureInfo.InvariantCulture, "  \"ClaudeCodeMonthlyPlanUsd\": {0:0.##},\r\n", cfg.ClaudeCodeMonthlyPlanUsd);
             sb.AppendLine("  \"Rules\": [");
             for (int i = 0; i < cfg.Rules.Count; i++)
             {
@@ -278,12 +279,29 @@ namespace AIQuotaBar
             Channels = new List<ChannelBreakdown>();
             Families = new List<ModelFamilySummary>();
         }
+
+        public double ComputeAverageCacheHit7d()
+        {
+            long cr = 0L;
+            long totalIn = 0L;
+            if (Families != null)
+            {
+                for (int i = 0; i < Families.Count; i++)
+                {
+                    cr += Families[i].CacheRead7d;
+                    totalIn += Families[i].Uncached7d + Families[i].CacheRead7d;
+                }
+            }
+            if (totalIn <= 0) return 0.0;
+            return (cr * 100.0) / totalIn;
+        }
     }
 
     public class WindowUsageStats
     {
         public long UncachedInputTokens { get; set; }
         public long CacheReadTokens { get; set; }
+        public long CacheWriteTokens { get; set; }
         public long OutputTokens { get; set; }
         public long TotalTokens { get; set; }
         public double EquivalentCostUsd { get; set; }
@@ -300,20 +318,22 @@ namespace AIQuotaBar
 
         public double GetCacheHitPercent()
         {
-            long totalIn = UncachedInputTokens + CacheReadTokens;
+            long totalIn = UncachedInputTokens + CacheReadTokens + CacheWriteTokens;
             if (totalIn <= 0) return 0.0;
             return (CacheReadTokens * 100.0) / totalIn;
         }
 
         public void FinalizeEstimate(double usedPercent)
         {
-            TotalTokens = UncachedInputTokens + CacheReadTokens + OutputTokens;
+            TotalTokens = UncachedInputTokens + CacheReadTokens + CacheWriteTokens + OutputTokens;
             UsedPercent = usedPercent;
             if (usedPercent >= 5.0 && EquivalentCostUsd > 0.01)
             {
                 EstimatedCapUsd = EquivalentCostUsd / (usedPercent / 100.0);
                 HasEstimate = true;
-                EstimateNote = string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", usedPercent);
+                EstimateNote = L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", usedPercent)
+                    : string.Format(CultureInfo.InvariantCulture, "Est. from {0:0.#}% cycle burn", usedPercent);
             }
             else
             {
@@ -328,6 +348,7 @@ namespace AIQuotaBar
             WindowUsageStats c = new WindowUsageStats();
             c.UncachedInputTokens = UncachedInputTokens;
             c.CacheReadTokens = CacheReadTokens;
+            c.CacheWriteTokens = CacheWriteTokens;
             c.OutputTokens = OutputTokens;
             c.TotalTokens = TotalTokens;
             c.EquivalentCostUsd = EquivalentCostUsd;
@@ -389,7 +410,7 @@ namespace AIQuotaBar
 
     public static class TokenLedgerService
     {
-        private class TurnEntry
+        internal class TurnEntry
         {
             public long UnixSec;
             public string Model;
@@ -416,6 +437,7 @@ namespace AIQuotaBar
             public double CostUsd = 0.0;
         }
 
+        private const int MaxCacheEntries = 512;
         private static readonly object CacheLock = new object();
         private static readonly Dictionary<string, CachedFileData> FileCache =
             new Dictionary<string, CachedFileData>(StringComparer.OrdinalIgnoreCase);
@@ -433,7 +455,27 @@ namespace AIQuotaBar
             public HashSet<string> Sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
-        public static void EnrichSnapshot(QuotaSnapshot snap, string configuredCodexHome, string configuredClaudeDir)
+        private static void PutFileCache(string key, CachedFileData data)
+        {
+            lock (CacheLock)
+            {
+                if (FileCache.Count >= MaxCacheEntries && !FileCache.ContainsKey(key))
+                {
+                    FileCache.Clear();
+                }
+                FileCache[key] = data;
+            }
+        }
+
+        public static void EnrichSnapshot(
+            QuotaSnapshot snap,
+            string configuredCodexHome,
+            string configuredClaudeDir,
+            bool enableCodex,
+            bool enableAntigravity,
+            bool enableClaudeCode,
+            bool enableCcSwitch,
+            bool redactTitles)
         {
             if (snap == null) return;
             try
@@ -457,16 +499,16 @@ namespace AIQuotaBar
                 double monthCost = 0.0;
                 List<SessionBurner> allBurners = new List<SessionBurner>();
 
-                ChannelBreakdown chCodex = MakeChannel("codex", "Codex", "OpenAI 订阅", "#10A37F");
-                ChannelBreakdown chAgyGem = MakeChannel("antigravity", "Antigravity", "Gemini 池", "#7C3AED");
-                ChannelBreakdown chAgyClaude = MakeChannel("claude", "Claude (反重力)", "反重力池", "#D97757");
-                ChannelBreakdown chClaudeCode = MakeChannel("claude_code", "Claude Code", "自接 / API", "#EA580C");
-                ChannelBreakdown chExtra = MakeChannel("other", "其他工具", "CC-Switch 补齐", "#64748B");
+                ChannelBreakdown chCodex = MakeChannel("codex", "Codex", L10n.T("OpenAI Plan", "OpenAI 订阅"), "#10A37F");
+                ChannelBreakdown chAgyGem = MakeChannel("antigravity", "Antigravity", L10n.T("Gemini Pool", "Gemini 池"), "#7C3AED");
+                ChannelBreakdown chAgyClaude = MakeChannel("claude", L10n.T("Claude (AGY)", "Claude (反重力)"), L10n.T("Antigravity Pool", "反重力池"), "#D97757");
+                ChannelBreakdown chClaudeCode = MakeChannel("claude_code", "Claude Code", L10n.T("Local CLI / API", "自接 / API"), "#EA580C");
+                ChannelBreakdown chExtra = MakeChannel("other", L10n.T("Other Tools", "其他工具"), L10n.T("CC-Switch", "CC-Switch 补齐"), "#64748B");
 
                 Dictionary<string, FamilyAccumulator> families = InitFamilyMap();
 
                 // 1. Codex
-                if (snap.Codex != null && snap.Codex.HasData)
+                if (enableCodex && snap.Codex != null && (snap.Codex.HasData || snap.Codex.IsDetected))
                 {
                     snap.Codex.UsageStats = ScanCodex(
                         configuredCodexHome, snap.Codex, pricing, now,
@@ -475,28 +517,49 @@ namespace AIQuotaBar
                 }
 
                 // 2. Antigravity (Gemini + Claude pools)
-                ProviderUsageStats gemStats;
-                ProviderUsageStats claudeStats;
-                ScanAntigravity(
-                    snap.Antigravity, snap.Claude, pricing, now,
-                    rolling30dStart, rolling7dStart, day0Local,
-                    daily7d, allBurners, chAgyGem, chAgyClaude, families, ref monthTokens, ref monthCost,
-                    out gemStats, out claudeStats);
-                if (snap.Antigravity != null) snap.Antigravity.UsageStats = gemStats;
-                if (snap.Claude != null) snap.Claude.UsageStats = claudeStats;
+                if (enableAntigravity)
+                {
+                    ProviderUsageStats gemStats;
+                    ProviderUsageStats claudeStats;
+                    ScanAntigravity(
+                        snap.Antigravity, snap.Claude, pricing, now,
+                        rolling30dStart, rolling7dStart, day0Local,
+                        daily7d, allBurners, chAgyGem, chAgyClaude, families, ref monthTokens, ref monthCost,
+                        out gemStats, out claudeStats);
+                    if (snap.Antigravity != null) snap.Antigravity.UsageStats = gemStats;
+                    if (snap.Claude != null) snap.Claude.UsageStats = claudeStats;
+                }
 
                 // 3. Native Claude Code (~/.claude/projects or CLAUDE_CONFIG_DIR)
-                ScanClaudeCode(
-                    configuredClaudeDir, pricing, now,
-                    rolling30dStart, rolling7dStart, day0Local,
-                    daily7d, allBurners, chClaudeCode, families, ref monthTokens, ref monthCost);
+                if (enableClaudeCode)
+                {
+                    ProviderUsageStats ccStats = ScanClaudeCode(
+                        configuredClaudeDir, pricing, now,
+                        rolling30dStart, rolling7dStart, day0Local,
+                        daily7d, allBurners, chClaudeCode, families, ref monthTokens, ref monthCost);
+                    if (snap.ClaudeCode != null)
+                    {
+                        snap.ClaudeCode.UsageStats = ccStats;
+                        if (ccStats.HasAny || chClaudeCode.Tokens30d > 0)
+                        {
+                            snap.ClaudeCode.HasData = true;
+                            snap.ClaudeCode.IsDetected = true;
+                            snap.ClaudeCode.IsCached = false;
+                            snap.ClaudeCode.FetchedAtUnix = now;
+                            snap.ClaudeCode.StatusMessage = L10n.T("Live local logs", "本地实时日志");
+                        }
+                    }
+                }
 
                 // 4. Read-only CC-Switch extra channels (de-duplicated against Codex / Antigravity / native Claude Code)
-                bool hasNativeClaudeCode = chClaudeCode.TurnCount30d > 0;
-                ScanCcSwitchExtras(
-                    rolling30dStart, rolling7dStart, now, day0Local,
-                    hasNativeClaudeCode, daily7d, chClaudeCode, chExtra, families,
-                    ref monthTokens, ref monthCost);
+                if (enableCcSwitch)
+                {
+                    bool hasNativeClaudeCode = chClaudeCode.TurnCount30d > 0;
+                    ScanCcSwitchExtras(
+                        rolling30dStart, rolling7dStart, now, day0Local,
+                        hasNativeClaudeCode, daily7d, chClaudeCode, chExtra, families,
+                        ref monthTokens, ref monthCost);
+                }
 
                 // Top 3 Burners across all native tools
                 allBurners.Sort(delegate(SessionBurner a, SessionBurner b)
@@ -506,7 +569,12 @@ namespace AIQuotaBar
                 List<SessionBurner> top3 = new List<SessionBurner>();
                 for (int i = 0; i < Math.Min(3, allBurners.Count); i++)
                 {
-                    top3.Add(allBurners[i]);
+                    SessionBurner sb = allBurners[i];
+                    if (redactTitles)
+                    {
+                        sb.Title = FormatRedactedTitle(sb.ProviderId, i + 1);
+                    }
+                    top3.Add(sb);
                 }
 
                 // Build ordered non-zero Channel list for the mix bar
@@ -541,7 +609,24 @@ namespace AIQuotaBar
                     return b.CostUsd30d.CompareTo(a.CostUsd30d);
                 });
 
-                double planTotal = Math.Max(1.0, pricing.CodexMonthlyPlanUsd + pricing.AntigravityMonthlyPlanUsd);
+                // Smart ROI plan denominator: only include monthly plan fees for active/detected providers.
+                double activePlanTotal = 0.0;
+                if (chCodex.Tokens30d > 0 || (snap.Codex != null && snap.Codex.HasData))
+                {
+                    activePlanTotal += pricing.CodexMonthlyPlanUsd;
+                }
+                if (chAgyGem.Tokens30d > 0 || chAgyClaude.Tokens30d > 0 || (snap.Antigravity != null && snap.Antigravity.HasData))
+                {
+                    activePlanTotal += pricing.AntigravityMonthlyPlanUsd;
+                }
+                if (chClaudeCode.Tokens30d > 0 && pricing.ClaudeCodeMonthlyPlanUsd > 0.0)
+                {
+                    activePlanTotal += pricing.ClaudeCodeMonthlyPlanUsd;
+                }
+                double planTotal = activePlanTotal > 0.0
+                    ? activePlanTotal
+                    : Math.Max(1.0, pricing.CodexMonthlyPlanUsd + pricing.AntigravityMonthlyPlanUsd + pricing.ClaudeCodeMonthlyPlanUsd);
+
                 GlobalAnalytics ga = new GlobalAnalytics();
                 ga.Rolling30dTokens = monthTokens;
                 ga.Rolling30dCostUsd = monthCost;
@@ -560,6 +645,17 @@ namespace AIQuotaBar
             }
         }
 
+        public static string FormatRedactedTitle(string providerId, int rank)
+        {
+            string label = "AI";
+            if (providerId == "codex") label = "Codex";
+            else if (providerId == "antigravity") label = "Antigravity";
+            else if (providerId == "claude" || providerId == "claude_code") label = "Claude";
+            return L10n.IsZh
+                ? string.Format("{0} 会话 #{1}", label, rank)
+                : string.Format(CultureInfo.InvariantCulture, "{0} Session #{1}", label, rank);
+        }
+
         private static ChannelBreakdown MakeChannel(string id, string name, string sub, string hex)
         {
             ChannelBreakdown c = new ChannelBreakdown();
@@ -573,10 +669,10 @@ namespace AIQuotaBar
         private static Dictionary<string, FamilyAccumulator> InitFamilyMap()
         {
             Dictionary<string, FamilyAccumulator> map = new Dictionary<string, FamilyAccumulator>(StringComparer.OrdinalIgnoreCase);
-            map["gemini"] = MakeFam("gemini", "Gemini 家族", "antigravity", "#7C3AED");
-            map["gpt"] = MakeFam("gpt", "GPT / Codex 家族", "codex", "#10A37F");
-            map["claude"] = MakeFam("claude", "Claude 家族", "claude", "#D97757");
-            map["other"] = MakeFam("other", "其他模型", "antigravity", "#64748B");
+            map["gemini"] = MakeFam("gemini", L10n.T("Gemini Family", "Gemini 家族"), "antigravity", "#7C3AED");
+            map["gpt"] = MakeFam("gpt", L10n.T("GPT / Codex Family", "GPT / Codex 家族"), "codex", "#10A37F");
+            map["claude"] = MakeFam("claude", L10n.T("Claude Family", "Claude 家族"), "claude", "#D97757");
+            map["other"] = MakeFam("other", L10n.T("Other Models", "其他模型"), "antigravity", "#64748B");
             return map;
         }
 
@@ -593,12 +689,12 @@ namespace AIQuotaBar
             return fa;
         }
 
-        private static string ClassifyFamily(string modelName, string defaultFamily)
+        internal static string ClassifyFamily(string modelName, string defaultFamily)
         {
             string m = string.IsNullOrEmpty(modelName) ? "" : modelName.ToLowerInvariant();
             if (m.Contains("claude") || m.Contains("opus") || m.Contains("sonnet") || m.Contains("haiku")) return "claude";
-            if (m.Contains("gemini") || m.Contains("neon") || m.Contains("hydrogen") || m.Contains("carbon") || m.Contains("argon")) return "gemini";
-            if (m.Contains("gpt") || m.Contains("codex") || m.Contains("astra") || m.StartsWith("o1") || m.StartsWith("o3") || m.StartsWith("o4")) return "gpt";
+            if (m.Contains("gemini") || m.Contains("gemma")) return "gemini";
+            if (m.Contains("gpt") || m.Contains("codex") || m.StartsWith("o1") || m.StartsWith("o3") || m.StartsWith("o4")) return "gpt";
             if (!string.IsNullOrEmpty(defaultFamily)) return defaultFamily;
             return "other";
         }
@@ -688,7 +784,7 @@ namespace AIQuotaBar
                     if (parent == null) continue;
                     string idxPath = Path.Combine(parent.FullName, "session_index.jsonl");
                     if (!File.Exists(idxPath)) continue;
-                    using (FileStream fs = new FileStream(idxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (FileStream fs = new FileStream(idxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                     {
                         string line;
@@ -779,7 +875,7 @@ namespace AIQuotaBar
                     if (e.UnixSec > nowUnix + 60) continue;
                     ModelPriceRule rule = pricing.Match(e.Model, "codex");
                     double cost = ComputeCost(e, rule);
-                    long tot = e.UncachedIn + e.CacheRead + e.Output;
+                    long tot = e.UncachedIn + e.CacheRead + e.CacheWrite + e.Output;
 
                     RecordDailyAnd30d(e.UnixSec, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
                     AddChannelAndFamily(e.UnixSec, rolling30dStart, rolling7dStart, e.UncachedIn, e.CacheRead, e.CacheWrite, e.Output, cost, chCodex, families, ClassifyFamily(e.Model, "gpt"), "Codex");
@@ -803,7 +899,7 @@ namespace AIQuotaBar
                         sess7dTokens += tot;
                         sess7dCost += cost;
                         sess7dTurns++;
-                        long ctx = e.UncachedIn + e.CacheRead;
+                        long ctx = e.UncachedIn + e.CacheRead + e.CacheWrite;
                         if (ctx > sessMaxCtx) sessMaxCtx = ctx;
                     }
 
@@ -838,7 +934,7 @@ namespace AIQuotaBar
             }
 
             double used7 = w7 != null ? w7.UsedPercent : 0.0;
-            s7.TotalTokens = s7.UncachedInputTokens + s7.CacheReadTokens + s7.OutputTokens;
+            s7.TotalTokens = s7.UncachedInputTokens + s7.CacheReadTokens + s7.CacheWriteTokens + s7.OutputTokens;
             s7.UsedPercent = used7;
 
             double curDelta = (curMaxPct >= curMinPct && curMinPct < 900.0) ? (curMaxPct - curMinPct) : 0.0;
@@ -846,13 +942,17 @@ namespace AIQuotaBar
             {
                 s7.EstimatedCapUsd = s7.EquivalentCostUsd / (used7 / 100.0);
                 s7.HasEstimate = true;
-                s7.EstimateNote = string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", used7);
+                s7.EstimateNote = L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", used7)
+                    : string.Format(CultureInfo.InvariantCulture, "Est. from {0:0.#}% cycle burn", used7);
             }
             else if (curDelta >= 5.0 && s7.EquivalentCostUsd > 0.01)
             {
                 s7.EstimatedCapUsd = s7.EquivalentCostUsd / (curDelta / 100.0);
                 s7.HasEstimate = true;
-                s7.EstimateNote = string.Format(CultureInfo.InvariantCulture, "按本机增量 +{0:0.#}% 推算", curDelta);
+                s7.EstimateNote = L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "按本机增量 +{0:0.#}% 推算", curDelta)
+                    : string.Format(CultureInfo.InvariantCulture, "Calibrated on +{0:0.#}% local delta", curDelta);
             }
             else
             {
@@ -872,12 +972,14 @@ namespace AIQuotaBar
                 {
                     s7.EstimatedCapUsd = sumCost / (sumDelta / 100.0);
                     s7.HasEstimate = true;
-                    s7.EstimateNote = string.Format(CultureInfo.InvariantCulture, "由近期本机增量 ({0:0}%) 校准", sumDelta);
+                    s7.EstimateNote = L10n.IsZh
+                        ? string.Format(CultureInfo.InvariantCulture, "由近期本机增量 ({0:0}%) 校准", sumDelta)
+                        : string.Format(CultureInfo.InvariantCulture, "Calibrated from {0:0}% recent delta", sumDelta);
                 }
                 else
                 {
                     s7.HasEstimate = false;
-                    s7.EstimateNote = "本机增量样本不足";
+                    s7.EstimateNote = L10n.T("Collecting local delta samples", "本机增量样本不足");
                 }
             }
 
@@ -911,7 +1013,7 @@ namespace AIQuotaBar
                     return name;
                 }
             }
-            return "Codex 对话";
+            return L10n.T("Codex Session", "Codex 对话");
         }
 
         private static void ScanAntigravity(
@@ -996,7 +1098,7 @@ namespace AIQuotaBar
                         bool isClaude = lower.Contains("claude");
                         ModelPriceRule rule = pricing.Match(e.Model, isClaude ? "claude" : "gemini");
                         double cost = ComputeCost(e, rule);
-                        long tot = e.UncachedIn + e.CacheRead + e.Output;
+                        long tot = e.UncachedIn + e.CacheRead + e.CacheWrite + e.Output;
 
                         RecordDailyAnd30d(e.UnixSec, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
                         AddChannelAndFamily(
@@ -1005,14 +1107,14 @@ namespace AIQuotaBar
                             isClaude ? chAgyClaude : chAgyGem,
                             families,
                             ClassifyFamily(e.Model, isClaude ? "claude" : "gemini"),
-                            isClaude ? "反重力池" : "反重力");
+                            isClaude ? L10n.T("Antigravity Pool", "反重力池") : "Antigravity");
 
                         if (e.UnixSec >= rolling7dStart)
                         {
                             if (isClaude) { convClaudeTokens += tot; convClaudeCost += cost; }
                             else { convGemTokens += tot; convGemCost += cost; }
                             convTurns7d++;
-                            long ctx = e.UncachedIn + e.CacheRead;
+                            long ctx = e.UncachedIn + e.CacheRead + e.CacheWrite;
                             if (ctx > convMaxCtx) convMaxCtx = ctx;
                         }
 
@@ -1033,7 +1135,7 @@ namespace AIQuotaBar
                     {
                         SessionBurner sb = new SessionBurner();
                         sb.ProviderId = (convClaudeCost > convGemCost) ? "claude" : "antigravity";
-                        sb.Title = string.IsNullOrEmpty(cfd.Title) ? "Antigravity 对话" : cfd.Title;
+                        sb.Title = string.IsNullOrEmpty(cfd.Title) ? L10n.T("Antigravity Session", "Antigravity 对话") : cfd.Title;
                         sb.TotalTokens = convGemTokens + convClaudeTokens;
                         sb.EquivalentCostUsd = totalConvCost;
                         sb.MaxContextTokens = convMaxCtx;
@@ -1064,7 +1166,7 @@ namespace AIQuotaBar
             outClaude.HasAny = c7.TotalTokens > 0 || c5.TotalTokens > 0;
         }
 
-        private static void ScanClaudeCode(
+        private static ProviderUsageStats ScanClaudeCode(
             string configuredClaudeDir,
             PricingConfig pricing,
             long nowUnix,
@@ -1078,25 +1180,18 @@ namespace AIQuotaBar
             ref long monthTokens,
             ref double monthCost)
         {
-            List<string> homes = new List<string>();
-            if (!string.IsNullOrEmpty(configuredClaudeDir)) homes.Add(configuredClaudeDir.Trim());
-            string envProc = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-            if (!string.IsNullOrEmpty(envProc)) homes.Add(envProc.Trim());
-            string envUser = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR", EnvironmentVariableTarget.User);
-            if (!string.IsNullOrEmpty(envUser)) homes.Add(envUser.Trim());
-            homes.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+            ProviderUsageStats res = new ProviderUsageStats();
+            WindowUsageStats s7 = new WindowUsageStats();
+            WindowUsageStats s5 = new WindowUsageStats();
+            long rolling5hStart = nowUnix - 5L * 3600L;
 
-            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<string> projDirs = ClaudeCodeProvider.GetCandidateProjectDirs(configuredClaudeDir);
             DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(rolling30dStart - 3600L).ToUniversalTime();
             List<FileInfo> files = new List<FileInfo>();
 
-            for (int i = 0; i < homes.Count; i++)
+            for (int i = 0; i < projDirs.Count; i++)
             {
-                string proj = Path.Combine(homes[i], "projects");
-                if (Directory.Exists(proj) && seen.Add(proj))
-                {
-                    CollectRecentJsonl(proj, cutoffUtc, files);
-                }
+                CollectRecentJsonl(projDirs[i], cutoffUtc, files);
             }
 
             for (int i = 0; i < files.Count; i++)
@@ -1126,19 +1221,24 @@ namespace AIQuotaBar
 
                     if (e.UnixSec >= rolling7dStart)
                     {
+                        Accumulate(s7, e, cost);
                         sess7dTokens += tot;
                         sess7dCost += cost;
                         sess7dTurns++;
                         long ctx = e.UncachedIn + e.CacheRead + e.CacheWrite;
                         if (ctx > sessMaxCtx) sessMaxCtx = ctx;
                     }
+                    if (e.UnixSec >= rolling5hStart)
+                    {
+                        Accumulate(s5, e, cost);
+                    }
                 }
 
                 if (sess7dCost > 0.05)
                 {
                     SessionBurner sb = new SessionBurner();
-                    sb.ProviderId = "claude";
-                    sb.Title = string.IsNullOrEmpty(cfd.Title) ? "Claude Code 对话" : cfd.Title;
+                    sb.ProviderId = "claude_code";
+                    sb.Title = string.IsNullOrEmpty(cfd.Title) ? L10n.T("Claude Code Session", "Claude Code 对话") : cfd.Title;
                     sb.TotalTokens = sess7dTokens;
                     sb.EquivalentCostUsd = sess7dCost;
                     sb.MaxContextTokens = sessMaxCtx;
@@ -1147,6 +1247,106 @@ namespace AIQuotaBar
                     allBurners.Add(sb);
                 }
             }
+
+            s7.TotalTokens = s7.UncachedInputTokens + s7.CacheReadTokens + s7.CacheWriteTokens + s7.OutputTokens;
+            s5.TotalTokens = s5.UncachedInputTokens + s5.CacheReadTokens + s5.CacheWriteTokens + s5.OutputTokens;
+            res.Weekly = s7;
+            res.FiveHour = s5;
+            res.HasAny = s7.TotalTokens > 0 || s5.TotalTokens > 0;
+            return res;
+        }
+
+        internal static List<TurnEntry> ParseClaudeCodeLines(string[] lines, out string title)
+        {
+            List<TurnEntry> list = new List<TurnEntry>();
+            title = "";
+            if (lines == null) return list;
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = 32 * 1024 * 1024;
+            HashSet<string> seenMsgIds = new HashSet<string>(StringComparer.Ordinal);
+
+            for (int idx = 0; idx < lines.Length; idx++)
+            {
+                string line = lines[idx];
+                if (string.IsNullOrEmpty(line)) continue;
+                int lineIdx = idx + 1;
+                if (title.Length == 0 && lineIdx <= 12 && line.IndexOf("\"user\"", StringComparison.Ordinal) >= 0)
+                {
+                    try
+                    {
+                        Dictionary<string, object> uo = ser.DeserializeObject(line) as Dictionary<string, object>;
+                        Dictionary<string, object> umsg = CodexProvider.GetDict(uo, "message");
+                        object uc;
+                        if (umsg != null && umsg.TryGetValue("content", out uc) && uc is string)
+                        {
+                            title = CleanTitle((string)uc);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (line.IndexOf("\"usage\"", StringComparison.Ordinal) < 0) continue;
+
+                try
+                {
+                    Dictionary<string, object> root = ser.DeserializeObject(line) as Dictionary<string, object>;
+                    if (root == null) continue;
+                    object tsObj;
+                    if (!root.TryGetValue("timestamp", out tsObj) || tsObj == null) continue;
+                    DateTime parsedTs;
+                    if (!DateTime.TryParse(
+                        tsObj.ToString(),
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                        out parsedTs))
+                    {
+                        continue;
+                    }
+
+                    Dictionary<string, object> msg = CodexProvider.GetDict(root, "message");
+                    if (msg == null) continue;
+                    object idObj;
+                    if (msg.TryGetValue("id", out idObj) && idObj != null)
+                    {
+                        string mid = idObj.ToString();
+                        if (mid.Length > 0 && !seenMsgIds.Add(mid)) continue;
+                    }
+
+                    Dictionary<string, object> usage = CodexProvider.GetDict(msg, "usage");
+                    if (usage == null) continue;
+
+                    double dIn, dCaR, dCaW, dOut;
+                    long inTok = CodexProvider.TryGetDouble(usage, "input_tokens", out dIn) ? (long)Math.Round(dIn) : 0L;
+                    long caR = CodexProvider.TryGetDouble(usage, "cache_read_input_tokens", out dCaR) ? (long)Math.Round(dCaR) : 0L;
+                    long caW = CodexProvider.TryGetDouble(usage, "cache_creation_input_tokens", out dCaW) ? (long)Math.Round(dCaW) : 0L;
+                    long outTok = CodexProvider.TryGetDouble(usage, "output_tokens", out dOut) ? (long)Math.Round(dOut) : 0L;
+                    if (inTok + caR + caW + outTok <= 0) continue;
+
+                    string model = "claude";
+                    object mObj;
+                    if (msg.TryGetValue("model", out mObj) && mObj != null && mObj.ToString().Length > 0)
+                    {
+                        model = mObj.ToString();
+                    }
+
+                    TurnEntry te = new TurnEntry();
+                    te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
+                    te.Model = model;
+                    te.UncachedIn = inTok;
+                    te.CacheRead = caR;
+                    te.CacheWrite = caW;
+                    te.Output = outTok;
+                    te.ObservedUsedPct = -1.0;
+                    list.Add(te);
+                }
+                catch
+                {
+                }
+            }
+            return list;
         }
 
         private static CachedFileData GetOrParseClaudeCodeFile(FileInfo fi)
@@ -1168,94 +1368,8 @@ namespace AIQuotaBar
             string title = "";
             try
             {
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = 32 * 1024 * 1024;
-                HashSet<string> seenMsgIds = new HashSet<string>(StringComparer.Ordinal);
-
-                using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
-                {
-                    string line;
-                    int lineIdx = 0;
-                    while ((line = sr.ReadLine()) != null)
-                    {
-                        lineIdx++;
-                        if (title.Length == 0 && lineIdx <= 12 && line.IndexOf("\"user\"", StringComparison.Ordinal) >= 0)
-                        {
-                            try
-                            {
-                                Dictionary<string, object> uo = ser.DeserializeObject(line) as Dictionary<string, object>;
-                                Dictionary<string, object> umsg = CodexProvider.GetDict(uo, "message");
-                                object uc;
-                                if (umsg != null && umsg.TryGetValue("content", out uc) && uc is string)
-                                {
-                                    title = CleanTitle((string)uc);
-                                }
-                            }
-                            catch
-                            {
-                            }
-                        }
-
-                        if (line.IndexOf("\"usage\"", StringComparison.Ordinal) < 0) continue;
-
-                        try
-                        {
-                            Dictionary<string, object> root = ser.DeserializeObject(line) as Dictionary<string, object>;
-                            if (root == null) continue;
-                            object tsObj;
-                            if (!root.TryGetValue("timestamp", out tsObj) || tsObj == null) continue;
-                            DateTime parsedTs;
-                            if (!DateTime.TryParse(
-                                tsObj.ToString(),
-                                CultureInfo.InvariantCulture,
-                                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                                out parsedTs))
-                            {
-                                continue;
-                            }
-
-                            Dictionary<string, object> msg = CodexProvider.GetDict(root, "message");
-                            if (msg == null) continue;
-                            object idObj;
-                            if (msg.TryGetValue("id", out idObj) && idObj != null)
-                            {
-                                string mid = idObj.ToString();
-                                if (mid.Length > 0 && !seenMsgIds.Add(mid)) continue;
-                            }
-
-                            Dictionary<string, object> usage = CodexProvider.GetDict(msg, "usage");
-                            if (usage == null) continue;
-
-                            double dIn, dCaR, dCaW, dOut;
-                            long inTok = CodexProvider.TryGetDouble(usage, "input_tokens", out dIn) ? (long)Math.Round(dIn) : 0L;
-                            long caR = CodexProvider.TryGetDouble(usage, "cache_read_input_tokens", out dCaR) ? (long)Math.Round(dCaR) : 0L;
-                            long caW = CodexProvider.TryGetDouble(usage, "cache_creation_input_tokens", out dCaW) ? (long)Math.Round(dCaW) : 0L;
-                            long outTok = CodexProvider.TryGetDouble(usage, "output_tokens", out dOut) ? (long)Math.Round(dOut) : 0L;
-                            if (inTok + caR + caW + outTok <= 0) continue;
-
-                            string model = "claude";
-                            object mObj;
-                            if (msg.TryGetValue("model", out mObj) && mObj != null && mObj.ToString().Length > 0)
-                            {
-                                model = mObj.ToString();
-                            }
-
-                            TurnEntry te = new TurnEntry();
-                            te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
-                            te.Model = model;
-                            te.UncachedIn = inTok;
-                            te.CacheRead = caR;
-                            te.CacheWrite = caW;
-                            te.Output = outTok;
-                            te.ObservedUsedPct = -1.0;
-                            list.Add(te);
-                        }
-                        catch
-                        {
-                        }
-                    }
-                }
+                string[] lines = CodexProvider.ReadLinesShared(key);
+                list = ParseClaudeCodeLines(lines, out title);
             }
             catch
             {
@@ -1272,10 +1386,7 @@ namespace AIQuotaBar
                 Title = title,
                 Turns = list
             };
-            lock (CacheLock)
-            {
-                FileCache[key] = data;
-            }
+            PutFileCache(key, data);
             return data;
         }
 
@@ -1330,7 +1441,7 @@ namespace AIQuotaBar
             }
         }
 
-        private static double ComputeCost(TurnEntry e, ModelPriceRule rule)
+        internal static double ComputeCost(TurnEntry e, ModelPriceRule rule)
         {
             double inCost = (e.UncachedIn / 1000000.0) * rule.InputPerM;
             double caCost = (e.CacheRead / 1000000.0) * rule.CacheReadPerM;
@@ -1343,6 +1454,7 @@ namespace AIQuotaBar
         {
             s.UncachedInputTokens += e.UncachedIn;
             s.CacheReadTokens += e.CacheRead;
+            s.CacheWriteTokens += e.CacheWrite;
             s.OutputTokens += e.Output;
             s.EquivalentCostUsd += cost;
             s.TurnCount++;
@@ -1394,7 +1506,7 @@ namespace AIQuotaBar
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 ser.MaxJsonLength = 8 * 1024 * 1024;
 
-                using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                 {
                     string line;
@@ -1462,10 +1574,7 @@ namespace AIQuotaBar
                 Title = title,
                 Turns = list
             };
-            lock (CacheLock)
-            {
-                FileCache[key] = data;
-            }
+            PutFileCache(key, data);
             return data;
         }
 
@@ -1496,7 +1605,7 @@ namespace AIQuotaBar
                 long prevCache = 0L;
                 long prevOut = 0L;
 
-                using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                 {
                     string line;
@@ -1600,10 +1709,7 @@ namespace AIQuotaBar
                 Title = "",
                 Turns = list
             };
-            lock (CacheLock)
-            {
-                FileCache[key] = data;
-            }
+            PutFileCache(key, data);
             return data;
         }
 
@@ -1612,11 +1718,10 @@ namespace AIQuotaBar
             if (string.IsNullOrEmpty(raw)) return "";
             string s = raw.Replace("<USER_REQUEST>", "").Replace("</USER_REQUEST>", "");
             s = s.Replace("\r", " ").Replace("\n", " ").Trim();
-            // Strip leading UUID or bracketed system prefixes if subagent
             s = RxUuid.Replace(s, "").Trim();
             while (s.Contains("  ")) s = s.Replace("  ", " ");
             s = s.Trim(':', '-', ' ', '\t', '"', '\'');
-            if (s.Length > 22) s = s.Substring(0, 21) + "…";
+            if (s.Length > 24) s = s.Substring(0, 23) + "…";
             return s;
         }
 

@@ -1,0 +1,22 @@
+PackageIdentifier: WenNinghan.AIQuotaBar
+PackageVersion: 2.0.0
+PackageLocale: en-US
+Publisher: WenNinghan
+PublisherUrl: https://github.com/WenNinghan
+PublisherSupportUrl: https://github.com/WenNinghan/AIQuotaBar/issues
+PackageName: AIQuotaBar
+PackageUrl: https://github.com/WenNinghan/AIQuotaBar
+License: MIT
+LicenseUrl: https://github.com/WenNinghan/AIQuotaBar/blob/main/LICENSE
+ShortDescription: Ultra-lightweight native Windows taskbar monitor for AI coding quotas, 5h/7d pacing, and 30-day token ROI.
+Description: Borderless native Windows 11/10 taskbar HUD (~180 KB single EXE, zero Electron, 100% local) tracking Claude Code, OpenAI Codex, Antigravity, and optional CC-Switch usage with bottleneck-first alerts, time pacing ticks, and privacy-safe 30-day Burn Card exports.
+Tags:
+  - ai
+  - claude-code
+  - codex
+  - taskbar
+  - monitor
+  - developer-tools
+  - quota
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

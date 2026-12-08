@@ -1,3 +1,7 @@
+param(
+    [string]$OutPath = ""
+)
+
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -7,7 +11,8 @@ $env:TEMP = $tmpDir
 $env:TMP  = $tmpDir
 
 $srcDir = Join-Path $root 'src'
-$outExe = Join-Path $root 'AIQuotaBar.exe'
+$outExe = if ([string]::IsNullOrWhiteSpace($OutPath)) { Join-Path $root 'AIQuotaBar.exe' } else { $OutPath }
+$manifest = Join-Path $root 'app.manifest'
 $fw = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
 $csc = Join-Path $fw 'csc.exe'
 
@@ -29,7 +34,7 @@ $refs = @(
     "$fw\WPF\UIAutomationTypes.dll"
 )
 
-$sources = Get-ChildItem -Path $srcDir -Filter '*.cs' | ForEach-Object { $_.FullName }
+$sources = Get-ChildItem -Path $srcDir -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }
 
 $argsList = @(
     '/nologo',
@@ -39,6 +44,9 @@ $argsList = @(
     '/utf8output',
     "/out:$outExe"
 )
+if (Test-Path $manifest) {
+    $argsList += "/win32manifest:$manifest"
+}
 foreach ($r in $refs) {
     $argsList += "/reference:$r"
 }
@@ -48,4 +56,5 @@ $argsList += $sources
 if ($LASTEXITCODE -ne 0) {
     throw "csc.exe failed with exit code $LASTEXITCODE"
 }
-Write-Host "Build succeeded: $outExe"
+$sizeKb = [Math]::Round((Get-Item $outExe).Length / 1024.0, 1)
+Write-Host "Build succeeded: $outExe ($sizeKb KB)"

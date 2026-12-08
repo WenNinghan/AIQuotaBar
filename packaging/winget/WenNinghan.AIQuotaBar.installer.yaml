@@ -1,0 +1,11 @@
+PackageIdentifier: WenNinghan.AIQuotaBar
+PackageVersion: 2.0.0
+InstallerType: portable
+Commands:
+  - AIQuotaBar
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/WenNinghan/AIQuotaBar/releases/download/v2.0.0/AIQuotaBar.exe
+    InstallerSha256: REPLACE_WITH_RELEASE_EXE_SHA256
+ManifestType: installer
+ManifestVersion: 1.6.0

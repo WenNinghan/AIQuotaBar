@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,8 +11,8 @@ using System.Windows.Threading;
 
 namespace AIQuotaBar
 {
-    // Taskbar strip that looks like native Windows 11 taskbar content:
-    // no boxes/borders, text drawn directly on the taskbar, native-style hover highlight.
+    // Borderless native Windows 11/10 taskbar strip:
+    // no boxes/borders, crisp grayscale text drawn directly on the taskbar, native hover highlight.
     public class TaskbarStripWindow : Window
     {
         private readonly Grid _root;
@@ -23,8 +24,6 @@ namespace AIQuotaBar
         private Rect _lastTaskbarRect = Rect.Empty;
         private bool _hiddenForFullscreen;
 
-        // Adaptive layout: 0 = two lines, 1 = percent only, 2 = icons only
-        private int _mode;
         private bool _hasGap;
         private double _gapLeft;
         private double _gapRight;
@@ -43,6 +42,8 @@ namespace AIQuotaBar
         public event Action StripClicked;
         public event Action RefreshRequested;
         public event Action ToggleModeRequested;
+        public event Action ToggleLanguageRequested;
+        public event Action ExportCardRequested;
         public event Action ResetPositionRequested;
         public event Action HideStripRequested;
         public event Action ExitRequested;
@@ -102,9 +103,10 @@ namespace AIQuotaBar
             MouseLeftButtonUp += OnMouseLeftUp;
             ContextMenu = BuildContextMenu();
 
-            // Read-only watcher: updates position if taskbar moved, and raises strip only if it slipped behind taskbar.
+            // Read-only geometry watcher: updates position only when taskbar geometry changes,
+            // avoiding periodic cross-process UIAutomation polling.
             _watchTimer = new DispatcherTimer();
-            _watchTimer.Interval = TimeSpan.FromSeconds(2);
+            _watchTimer.Interval = TimeSpan.FromSeconds(5);
             _watchTimer.Tick += delegate(object s, EventArgs e)
             {
                 if (PreviewMode || _isDragging || !IsVisible) return;
@@ -112,20 +114,22 @@ namespace AIQuotaBar
                 if (tb != _lastTaskbarRect)
                 {
                     Reposition();
+                    if (!HasCustomPosition())
+                    {
+                        ProbeGapAsync();
+                    }
                 }
                 if (!Win32Helper.IsWindowAboveTaskbar(this))
                 {
                     Win32Helper.EnsureTopmostNoActivate(this);
                 }
-                ProbeGapAsync();
             };
             _watchTimer.Start();
         }
 
-        // Start button moves as apps open/close (centered taskbar), so re-measure the free gap periodically.
         private void ProbeGapAsync()
         {
-            if (_probing) return;
+            if (_probing || HasCustomPosition()) return;
             _probing = true;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
@@ -160,8 +164,6 @@ namespace AIQuotaBar
 
         private void OnForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
         {
-            // Only reacts to focus changes; re-raises itself once when the taskbar is clicked,
-            // and steps aside while a fullscreen app (video/game) is in the foreground.
             bool isTaskbar = Win32Helper.IsTaskbarWindow(hwnd);
             bool fullscreen = Win32Helper.IsForegroundFullscreen();
             Dispatcher.BeginInvoke(new Action(delegate
@@ -248,6 +250,7 @@ namespace AIQuotaBar
             _snapshot = snapshot;
             _settings = settings;
             _pal = ThemePalette.ForTaskbar();
+            ContextMenu = BuildContextMenu();
             RebuildItems();
             if (!PreviewMode) Reposition();
         }
@@ -260,16 +263,55 @@ namespace AIQuotaBar
         private void RebuildItems()
         {
             if (_snapshot == null || _settings == null) return;
-            List<ProviderQuota> items = _snapshot.AsList();
-            // Always keep the full two-line layout (bottleneck + secondary window) so nothing disappears.
-            _mode = 0;
+            List<ProviderQuota> items = _snapshot.GetVisibleProviders(_settings);
             _itemsPanel.Children.Clear();
-            for (int i = 0; i < items.Count; i++)
+            if (items.Count == 0)
             {
-                _itemsPanel.Children.Add(BuildItem(items[i], _settings.ShowRemaining, i == items.Count - 1));
+                _itemsPanel.Children.Add(BuildSetupPill());
+            }
+            else
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    _itemsPanel.Children.Add(BuildItem(items[i], _settings.ShowRemaining, i == items.Count - 1));
+                }
             }
             _itemsPanel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             UpdateLayout();
+        }
+
+        private Border BuildSetupPill()
+        {
+            Border item = new Border();
+            item.CornerRadius = new CornerRadius(4);
+            item.Height = 40;
+            item.Padding = new Thickness(6, 0, 8, 0);
+            item.BorderThickness = new Thickness(1);
+            item.VerticalAlignment = VerticalAlignment.Center;
+            ApplyHover(item, false);
+
+            StackPanel row = new StackPanel();
+            row.Orientation = Orientation.Horizontal;
+            row.VerticalAlignment = VerticalAlignment.Center;
+
+            FrameworkElement badge = Icons.CreateRingBadge("codex", 100, Color.FromRgb(124, 92, 252), _pal, 24);
+            row.Children.Add(badge);
+
+            TextBlock tb = new TextBlock();
+            tb.Text = L10n.T("AIQuota Setup", "AI 额度配置");
+            tb.FontFamily = UiFonts.Main;
+            tb.FontSize = 11.5;
+            tb.FontWeight = FontWeights.Medium;
+            tb.Foreground = ThemePalette.B(_pal.TextPrimary);
+            tb.Margin = new Thickness(6, 0, 0, 0);
+            tb.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(tb);
+
+            item.Child = row;
+            item.ToolTip = L10n.T("Click to open AIQuotaBar setup", "点击展开 AIQuotaBar 配置说明");
+            item.MouseEnter += delegate(object s, MouseEventArgs e) { ApplyHover(item, true); };
+            item.MouseLeave += delegate(object s, MouseEventArgs e) { ApplyHover(item, false); };
+            return item;
         }
 
         public void SetHoverPreview(int index)
@@ -302,18 +344,23 @@ namespace AIQuotaBar
             Rect dock = Win32Helper.GetTaskbarDockRect(this, w, Height, left);
             if (Math.Abs(Left - dock.Left) > 0.5) Left = dock.Left;
             if (Math.Abs(Top - dock.Top) > 0.5) Top = dock.Top;
-            WriteLayoutDebug(w, dock);
+            if (Program.DebugMode)
+            {
+                WriteLayoutDebug(w, dock);
+            }
         }
 
         private void WriteLayoutDebug(double w, Rect dock)
         {
             try
             {
+                System.IO.Directory.CreateDirectory(CacheStore.DataDir);
                 string path = System.IO.Path.Combine(CacheStore.DataDir, "layout_debug.txt");
                 string info = string.Format(
-                    "time={0} mode={1} left={2:0.#} top={3:0.#} width={4:0.#} height={5:0.#} hasGap={6} gap=({7:0.#},{8:0.#}) above={9}",
-                    DateTime.Now.ToString("HH:mm:ss"),
-                    _mode, dock.Left, dock.Top, w, Height, _hasGap, _gapLeft, _gapRight,
+                    CultureInfo.InvariantCulture,
+                    "time={0} left={1:0.#} top={2:0.#} width={3:0.#} height={4:0.#} hasGap={5} gap=({6:0.#},{7:0.#}) above={8}",
+                    DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                    dock.Left, dock.Top, w, Height, _hasGap, _gapLeft, _gapRight,
                     Win32Helper.IsWindowAboveTaskbar(this));
                 System.IO.File.WriteAllText(path, info);
             }
@@ -326,6 +373,7 @@ namespace AIQuotaBar
         {
             if (id == "codex") return Color.FromRgb(16, 163, 127);
             if (id == "antigravity") return Color.FromRgb(124, 92, 252);
+            if (id == "claude_code") return Color.FromRgb(234, 88, 12);
             return Color.FromRgb(217, 119, 87);
         }
 
@@ -340,23 +388,65 @@ namespace AIQuotaBar
             item.VerticalAlignment = VerticalAlignment.Center;
             ApplyHover(item, false);
 
+            StackPanel row = new StackPanel();
+            row.Orientation = Orientation.Horizontal;
+            row.VerticalAlignment = VerticalAlignment.Center;
+
+            // Telemetry-only provider (e.g. native Claude Code local CLI burn without server % cap)
+            if (p.IsTelemetryOnly)
+            {
+                Color ccAccent = AccentFor(p.Id);
+                double cachePct = (p.UsageStats != null && p.UsageStats.Weekly != null)
+                    ? p.UsageStats.Weekly.GetCacheHitPercent()
+                    : 100.0;
+                FrameworkElement ccBadge = Icons.CreateRingBadge(p.Id, Math.Max(15.0, cachePct), ccAccent, _pal, 25);
+                ccBadge.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(ccBadge);
+
+                StackPanel ccText = new StackPanel();
+                ccText.Margin = new Thickness(5, 0, 0, 0);
+                ccText.VerticalAlignment = VerticalAlignment.Center;
+
+                double cost7 = (p.UsageStats != null && p.UsageStats.Weekly != null) ? p.UsageStats.Weekly.EquivalentCostUsd : 0.0;
+                double cost5 = (p.UsageStats != null && p.UsageStats.FiveHour != null) ? p.UsageStats.FiveHour.EquivalentCostUsd : 0.0;
+
+                TextBlock l1 = new TextBlock();
+                l1.FontFamily = UiFonts.Numeric;
+                Run rCost = new Run(TokenFormatter.FormatUsd(cost7));
+                rCost.FontSize = 13.4;
+                rCost.FontWeight = FontWeights.SemiBold;
+                rCost.Foreground = ThemePalette.B(_pal.TextPrimary);
+                l1.Inlines.Add(rCost);
+                Run r7 = new Run(" 7d");
+                r7.FontSize = 9.4;
+                r7.Foreground = ThemePalette.B(_pal.TextSecondary);
+                l1.Inlines.Add(r7);
+                ccText.Children.Add(l1);
+
+                TextBlock l2 = new TextBlock();
+                l2.FontFamily = UiFonts.Numeric;
+                l2.FontSize = 10.0;
+                l2.Margin = new Thickness(0, -1, 0, 0);
+                l2.Foreground = ThemePalette.B(_pal.TextSecondary);
+                l2.Text = cost5 > 0.01 ? ("5h " + TokenFormatter.FormatUsd(cost5)) : "Claude CLI";
+                ccText.Children.Add(l2);
+
+                row.Children.Add(ccText);
+                item.Child = row;
+                AttachItemBehavior(item, p, showRemaining);
+                return item;
+            }
+
             double pct = 0.0;
             double remaining = 100.0;
-            string pctStr = "--";
             QuotaWindow neck = p.HasData ? p.GetBottleneck() : null;
             QuotaWindow other = p.GetOtherWindow(neck);
             if (neck != null)
             {
                 pct = neck.GetDisplayPercent(showRemaining);
                 remaining = neck.RemainingPercent;
-                pctStr = string.Format("{0:0}%", Math.Round(pct));
             }
 
-            StackPanel row = new StackPanel();
-            row.Orientation = Orientation.Horizontal;
-            row.VerticalAlignment = VerticalAlignment.Center;
-
-            // ring = the limit that runs out first; turns amber/red when low
             Color ringColor = _pal.SeverityAccent(remaining, AccentFor(p.Id));
             FrameworkElement badge = Icons.CreateRingBadge(p.Id, pct, ringColor, _pal, 25);
             badge.VerticalAlignment = VerticalAlignment.Center;
@@ -366,13 +456,12 @@ namespace AIQuotaBar
             text.Margin = new Thickness(5, 0, 0, 0);
             text.VerticalAlignment = VerticalAlignment.Center;
 
-            // line 1: clean geometric percentage (weekly is default, no "周" suffix; only show "5h" if 5h is bottleneck)
             TextBlock line1 = new TextBlock();
             line1.FontFamily = UiFonts.Numeric;
             Color numFg = neck != null ? _pal.SeverityText(remaining) : _pal.TextPrimary;
             if (neck != null)
             {
-                string numOnly = string.Format("{0:0}", Math.Round(pct));
+                string numOnly = string.Format(CultureInfo.InvariantCulture, "{0:0}", Math.Round(pct));
                 Run rNum = new Run(numOnly);
                 rNum.FontSize = 13.8;
                 rNum.FontWeight = FontWeights.SemiBold;
@@ -403,31 +492,27 @@ namespace AIQuotaBar
             }
             text.Children.Add(line1);
 
-            if (_mode == 0)
+            TextBlock line2 = new TextBlock();
+            line2.FontFamily = UiFonts.Main;
+            line2.FontSize = 10.2;
+            line2.Margin = new Thickness(0, -1, 0, 0);
+            line2.Foreground = ThemePalette.B(_pal.TextSecondary);
+            if (neck == null)
             {
-                // line 2: secondary window (e.g. "5h 69%") or reset time for single-window Codex
-                TextBlock line2 = new TextBlock();
-                line2.FontFamily = UiFonts.Main;
-                line2.FontSize = 10.2;
-                line2.Margin = new Thickness(0, -1, 0, 0);
-                line2.Foreground = ThemePalette.B(_pal.TextSecondary);
-                if (neck == null)
-                {
-                    line2.Text = "待同步";
-                }
-                else if (other != null)
-                {
-                    string otherTag = other.WindowMinutes >= 1440 ? "7d" : "5h";
-                    line2.FontFamily = UiFonts.Numeric;
-                    line2.Text = otherTag + " " + string.Format("{0:0}%", Math.Round(other.GetDisplayPercent(showRemaining)));
-                }
-                else
-                {
-                    string sub = TimeFormatter.FormatTaskbarResetLine(neck, false);
-                    line2.Text = string.IsNullOrEmpty(sub) ? p.DisplayName : sub;
-                }
-                text.Children.Add(line2);
+                line2.Text = L10n.T("Syncing", "待同步");
             }
+            else if (other != null)
+            {
+                string otherTag = other.WindowMinutes >= 1440 ? "7d" : "5h";
+                line2.FontFamily = UiFonts.Numeric;
+                line2.Text = otherTag + " " + string.Format(CultureInfo.InvariantCulture, "{0:0}%", Math.Round(other.GetDisplayPercent(showRemaining)));
+            }
+            else
+            {
+                string sub = TimeFormatter.FormatTaskbarResetLine(neck, false);
+                line2.Text = string.IsNullOrEmpty(sub) ? p.DisplayName : sub;
+            }
+            text.Children.Add(line2);
 
             row.Children.Add(text);
             item.Child = row;
@@ -452,7 +537,6 @@ namespace AIQuotaBar
             }
             else
             {
-                // alpha-1 fill keeps the item clickable on a layered window without being visible
                 item.Background = ThemePalette.B(_pal.IdleHitFill);
                 item.BorderBrush = Brushes.Transparent;
             }
@@ -462,11 +546,28 @@ namespace AIQuotaBar
         {
             StringBuilder sb = new StringBuilder();
             sb.Append(p.DisplayName);
-            if (!string.IsNullOrEmpty(p.PoolTag)) sb.Append(" · ").Append(p.PoolTag);
-            sb.Append(showRemaining ? "（剩余）" : "（已用）");
+            string tag = L10n.LocalizePoolTag(p.Id, p.PoolTag);
+            if (!string.IsNullOrEmpty(tag)) sb.Append(" · ").Append(tag);
+
+            if (p.IsTelemetryOnly)
+            {
+                if (p.UsageStats != null && p.UsageStats.Weekly != null)
+                {
+                    sb.Append("\n7d: ").Append(TokenFormatter.FormatUsd(p.UsageStats.Weekly.EquivalentCostUsd))
+                      .Append(" (").Append(TokenFormatter.FormatTokens(p.UsageStats.Weekly.TotalTokens)).Append(" tokens)");
+                }
+                if (p.UsageStats != null && p.UsageStats.FiveHour != null)
+                {
+                    sb.Append("\n5h: ").Append(TokenFormatter.FormatUsd(p.UsageStats.FiveHour.EquivalentCostUsd))
+                      .Append(" (").Append(TokenFormatter.FormatTokens(p.UsageStats.FiveHour.TotalTokens)).Append(" tokens)");
+                }
+                return sb.ToString();
+            }
+
+            sb.Append(showRemaining ? L10n.T(" (Remaining)", "（剩余）") : L10n.T(" (Used)", "（已用）"));
             if (!p.HasData)
             {
-                sb.Append("\n").Append(string.IsNullOrEmpty(p.StatusMessage) ? "暂无数据" : p.StatusMessage);
+                sb.Append("\n").Append(string.IsNullOrEmpty(p.StatusMessage) ? L10n.T("No data", "暂无数据") : p.StatusMessage);
                 return sb.ToString();
             }
             AppendWindow(sb, p.PrimaryWindow, showRemaining);
@@ -474,8 +575,10 @@ namespace AIQuotaBar
             QuotaWindow neck = p.GetBottleneck();
             if (neck != null && p.SecondaryWindow != null)
             {
-                sb.Append("\n实际可用：").Append(TimeFormatter.FormatPercent(neck.RemainingPercent))
-                  .Append("（受").Append(neck.WindowMinutes >= 1440 ? "周限额" : "5 小时限额").Append("限制）");
+                string lim = neck.WindowMinutes >= 1440 ? L10n.T("7d cap", "周限额") : L10n.T("5h cap", "5 小时限额");
+                sb.Append(L10n.T("\nEffective remaining: ", "\n实际可用："))
+                  .Append(TimeFormatter.FormatPercent(neck.RemainingPercent))
+                  .Append(L10n.IsZh ? "（受" + lim + "限制）" : " (limited by " + lim + ")");
             }
             if (p.IsCached) sb.Append("\n").Append(TimeFormatter.FormatCacheBadge(p.FetchedAtUnix));
             return sb.ToString();
@@ -484,20 +587,22 @@ namespace AIQuotaBar
         private static void AppendWindow(StringBuilder sb, QuotaWindow w, bool showRemaining)
         {
             if (w == null) return;
-            sb.Append("\n").Append(w.Label).Append("  ").Append(TimeFormatter.FormatPercent(w.GetDisplayPercent(showRemaining)));
+            sb.Append("\n").Append(w.GetLocalizedLabel()).Append("  ").Append(TimeFormatter.FormatPercent(w.GetDisplayPercent(showRemaining)));
             if (w.HasResetTime) sb.Append(" · ").Append(TimeFormatter.FormatResetDisplay(w.ResetAtUnix, w.WindowMinutes));
         }
 
         private ContextMenu BuildContextMenu()
         {
             ContextMenu cm = new ContextMenu();
-            cm.Items.Add(MakeItem("展开详情", delegate { if (StripClicked != null) StripClicked(); }));
-            cm.Items.Add(MakeItem("立即刷新", delegate { if (RefreshRequested != null) RefreshRequested(); }));
-            cm.Items.Add(MakeItem("切换 剩余 / 已用", delegate { if (ToggleModeRequested != null) ToggleModeRequested(); }));
-            cm.Items.Add(MakeItem("恢复默认位置", delegate { if (ResetPositionRequested != null) ResetPositionRequested(); }));
+            cm.Items.Add(MakeItem(L10n.T("Open Dashboard", "展开详情"), delegate { if (StripClicked != null) StripClicked(); }));
+            cm.Items.Add(MakeItem(L10n.T("Refresh Now", "立即刷新"), delegate { if (RefreshRequested != null) RefreshRequested(); }));
+            cm.Items.Add(MakeItem(L10n.T("Toggle Remaining / Used", "切换 剩余 / 已用"), delegate { if (ToggleModeRequested != null) ToggleModeRequested(); }));
+            cm.Items.Add(MakeItem(L10n.T("Export 30-Day Burn Card (PNG)", "导出 30 天战报卡 (PNG)"), delegate { if (ExportCardRequested != null) ExportCardRequested(); }));
+            cm.Items.Add(MakeItem(L10n.T("Switch Language: 中文", "Switch Language: English"), delegate { if (ToggleLanguageRequested != null) ToggleLanguageRequested(); }));
+            cm.Items.Add(MakeItem(L10n.T("Reset Position", "恢复默认位置"), delegate { if (ResetPositionRequested != null) ResetPositionRequested(); }));
             cm.Items.Add(new Separator());
-            cm.Items.Add(MakeItem("隐藏任务栏显示", delegate { if (HideStripRequested != null) HideStripRequested(); }));
-            cm.Items.Add(MakeItem("退出", delegate { if (ExitRequested != null) ExitRequested(); }));
+            cm.Items.Add(MakeItem(L10n.T("Hide Taskbar Strip", "隐藏任务栏显示"), delegate { if (HideStripRequested != null) HideStripRequested(); }));
+            cm.Items.Add(MakeItem(L10n.T("Exit", "退出"), delegate { if (ExitRequested != null) ExitRequested(); }));
             return cm;
         }
 
