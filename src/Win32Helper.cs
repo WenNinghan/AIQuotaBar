@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -19,11 +21,10 @@ namespace AIQuotaBar
         private const uint SWP_NOACTIVATE = 0x0010;
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
-        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
-        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
-        private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
-        private const int DWMWCP_ROUND = 2;
-        private const int DWMSBT_TRANSIENTWINDOW = 3;
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+        private const uint ABM_GETSTATE = 0x00000004;
+        private const int ABS_AUTOHIDE = 0x00000001;
+        private const int MDT_EFFECTIVE_DPI = 0;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT
@@ -35,13 +36,33 @@ namespace AIQuotaBar
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct MARGINS
+        private struct POINT
         {
-            public int Left;
-            public int Right;
-            public int Top;
-            public int Bottom;
+            public int X;
+            public int Y;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct APPBARDATA
+        {
+            public int cbSize;
+            public IntPtr hWnd;
+            public uint uCallbackMessage;
+            public uint uEdge;
+            public RECT rc;
+            public IntPtr lParam;
+        }
+
+        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
@@ -64,22 +85,8 @@ namespace AIQuotaBar
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
 
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
-
-        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct MONITORINFO
-        {
-            public int cbSize;
-            public RECT rcMonitor;
-            public RECT rcWork;
-            public uint dwFlags;
-        }
+        [DllImport("shcore.dll")]
+        private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
         [DllImport("user32.dll")]
         private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
@@ -97,7 +104,13 @@ namespace AIQuotaBar
         private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
         [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("user32.dll")]
         private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        [DllImport("shell32.dll")]
+        private static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
 
         // Out-of-context foreground-change notifications (read-only, nothing is injected into other processes).
         public static IntPtr HookForegroundChanges(WinEventDelegate callback)
@@ -122,6 +135,8 @@ namespace AIQuotaBar
             return cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
         }
 
+        // Returns true ONLY when the foreground window is fullscreen on the SAME monitor as Shell_TrayWnd,
+        // so fullscreen apps on a secondary monitor never hide the primary taskbar strip.
         public static bool IsForegroundFullscreen()
         {
             try
@@ -135,12 +150,65 @@ namespace AIQuotaBar
                 }
                 RECT wr;
                 if (!GetWindowRect(fg, out wr)) return false;
-                IntPtr mon = MonitorFromWindow(fg, 2);
+                IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                if (fgMon == IntPtr.Zero) return false;
+
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray != IntPtr.Zero)
+                {
+                    IntPtr trayMon = MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST);
+                    if (trayMon != IntPtr.Zero && fgMon != trayMon)
+                    {
+                        return false;
+                    }
+                }
+
                 MONITORINFO mi = new MONITORINFO();
                 mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
-                if (mon == IntPtr.Zero || !GetMonitorInfo(mon, ref mi)) return false;
+                if (!GetMonitorInfo(fgMon, ref mi)) return false;
                 return wr.Left <= mi.rcMonitor.Left && wr.Top <= mi.rcMonitor.Top
                     && wr.Right >= mi.rcMonitor.Right && wr.Bottom >= mi.rcMonitor.Bottom;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool IsTaskbarAutoHideEnabled()
+        {
+            try
+            {
+                APPBARDATA abd = new APPBARDATA();
+                abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+                uint state = SHAppBarMessage(ABM_GETSTATE, ref abd).ToUInt32();
+                return (state & ABS_AUTOHIDE) != 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // True when taskbar auto-hide is enabled AND Shell_TrayWnd is currently retracted to the screen edge.
+        public static bool IsTaskbarCurrentlyHidden()
+        {
+            try
+            {
+                if (!IsTaskbarAutoHideEnabled()) return false;
+                IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                if (tray == IntPtr.Zero) return false;
+                RECT tr;
+                if (!GetWindowRect(tray, out tr)) return false;
+                IntPtr mon = MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST);
+                if (mon == IntPtr.Zero) return false;
+                MONITORINFO mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                if (!GetMonitorInfo(mon, ref mi)) return false;
+
+                int visW = Math.Min(tr.Right, mi.rcMonitor.Right) - Math.Max(tr.Left, mi.rcMonitor.Left);
+                int visH = Math.Min(tr.Bottom, mi.rcMonitor.Bottom) - Math.Max(tr.Top, mi.rcMonitor.Top);
+                return visW <= 6 || visH <= 6;
             }
             catch
             {
@@ -199,89 +267,86 @@ namespace AIQuotaBar
             }
         }
 
-        public static int GetWindowsBuild()
+        public static double GetDpiScaleForWindow(Window window)
         {
             try
             {
-                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                if (window != null)
                 {
-                    if (key != null)
+                    PresentationSource src = PresentationSource.FromVisual(window);
+                    if (src != null && src.CompositionTarget != null)
                     {
-                        object val = key.GetValue("CurrentBuildNumber");
-                        int build;
-                        if (val != null && int.TryParse(val.ToString(), out build))
-                        {
-                            return build;
-                        }
+                        double m11 = src.CompositionTarget.TransformToDevice.M11;
+                        if (m11 > 0.1) return m11;
+                    }
+                    IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        uint dpi = GetDpiForWindow(hwnd);
+                        if (dpi > 0) return dpi / 96.0;
                     }
                 }
             }
             catch
             {
             }
-            return 0;
-        }
-
-        public static void SetDarkMode(IntPtr hwnd, bool dark)
-        {
-            if (hwnd == IntPtr.Zero) return;
-            try
-            {
-                int v = dark ? 1 : 0;
-                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref v, 4);
-            }
-            catch
-            {
-            }
-        }
-
-        // Windows 11 flyout look: DWM rounded corners + native shadow + acrylic (transient) backdrop.
-        public static bool ApplyFlyoutBackdrop(IntPtr hwnd, bool isLight)
-        {
-            if (hwnd == IntPtr.Zero) return false;
-            int build = GetWindowsBuild();
-            try
-            {
-                SetDarkMode(hwnd, !isLight);
-                if (build >= 22000)
-                {
-                    int corner = DWMWCP_ROUND;
-                    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, 4);
-                }
-                if (build >= 22621)
-                {
-                    MARGINS m = new MARGINS();
-                    m.Left = -1;
-                    m.Right = -1;
-                    m.Top = -1;
-                    m.Bottom = -1;
-                    DwmExtendFrameIntoClientArea(hwnd, ref m);
-                    int backdrop = DWMSBT_TRANSIENTWINDOW;
-                    int hr = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, 4);
-                    return hr == 0;
-                }
-            }
-            catch
-            {
-            }
-            return false;
-        }
-
-        public static double GetDpiScaleForWindow(Window window)
-        {
-            try
-            {
-                IntPtr hwnd = new WindowInteropHelper(window).Handle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    uint dpi = GetDpiForWindow(hwnd);
-                    if (dpi > 0) return dpi / 96.0;
-                }
-            }
-            catch
-            {
-            }
             return 1.0;
+        }
+
+        private static double GetDpiScaleForMonitor(IntPtr hMonitor, double fallbackScale)
+        {
+            if (hMonitor != IntPtr.Zero)
+            {
+                try
+                {
+                    uint dx, dy;
+                    if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out dx, out dy) == 0 && dx > 0)
+                    {
+                        return dx / 96.0;
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return fallbackScale > 0.1 ? fallbackScale : 1.0;
+        }
+
+        // Returns the work area (in WPF DIPs) of the monitor that contains anchorRectDip.
+        public static Rect GetMonitorWorkAreaDipForRect(Window selfWindow, Rect anchorRectDip)
+        {
+            try
+            {
+                double winScale = GetDpiScaleForWindow(selfWindow);
+                if (winScale <= 0.1) winScale = 1.0;
+
+                double cxDip = anchorRectDip.IsEmpty ? 0.0 : (anchorRectDip.Left + anchorRectDip.Width / 2.0);
+                double cyDip = anchorRectDip.IsEmpty ? 0.0 : (anchorRectDip.Top + anchorRectDip.Height / 2.0);
+                POINT pt = new POINT
+                {
+                    X = (int)Math.Round(cxDip * winScale),
+                    Y = (int)Math.Round(cyDip * winScale)
+                };
+                IntPtr mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                if (mon != IntPtr.Zero)
+                {
+                    MONITORINFO mi = new MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                    if (GetMonitorInfo(mon, ref mi))
+                    {
+                        double monScale = GetDpiScaleForMonitor(mon, winScale);
+                        return new Rect(
+                            mi.rcWork.Left / monScale,
+                            mi.rcWork.Top / monScale,
+                            (mi.rcWork.Right - mi.rcWork.Left) / monScale,
+                            (mi.rcWork.Bottom - mi.rcWork.Top) / monScale);
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return SystemParameters.WorkArea;
         }
 
         public static Rect GetTaskbarRectDip(Window selfWindow)
@@ -296,9 +361,15 @@ namespace AIQuotaBar
                     RECT r;
                     if (GetWindowRect(shellTray, out r) && r.Right > r.Left && r.Bottom > r.Top)
                     {
-                        uint trayDpi = 96;
-                        try { trayDpi = GetDpiForWindow(shellTray); } catch { trayDpi = 96; }
-                        if (trayDpi > 0) scale = trayDpi / 96.0;
+                        // Under PerMonitorV2, prefer selfWindow's WPF device transform if available;
+                        // fall back to Shell_TrayWnd's DPI before the window has a PresentationSource.
+                        PresentationSource src = selfWindow != null ? PresentationSource.FromVisual(selfWindow) : null;
+                        if (src == null || src.CompositionTarget == null)
+                        {
+                            uint trayDpi = 96;
+                            try { trayDpi = GetDpiForWindow(shellTray); } catch { trayDpi = 96; }
+                            if (trayDpi > 0) scale = trayDpi / 96.0;
+                        }
                         return new Rect(r.Left / scale, r.Top / scale, (r.Right - r.Left) / scale, (r.Bottom - r.Top) / scale);
                     }
                 }
@@ -394,6 +465,13 @@ namespace AIQuotaBar
 
         public static bool IsEnabled()
         {
+            string exePath = "";
+            try { exePath = Assembly.GetExecutingAssembly().Location; } catch { }
+            return IsEnabled(exePath);
+        }
+
+        public static bool IsEnabled(string expectedExePath)
+        {
             try
             {
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
@@ -401,7 +479,8 @@ namespace AIQuotaBar
                     if (key != null)
                     {
                         object val = key.GetValue(AppValueName);
-                        return val != null && !string.IsNullOrEmpty(val.ToString());
+                        if (val == null) return false;
+                        return MatchesRegisteredCommand(val.ToString(), expectedExePath);
                     }
                 }
             }
@@ -409,6 +488,41 @@ namespace AIQuotaBar
             {
             }
             return false;
+        }
+
+        internal static bool MatchesRegisteredCommand(string regValue, string expectedExePath)
+        {
+            if (string.IsNullOrEmpty(regValue)) return false;
+            string s = regValue.Trim();
+            if (s.Length == 0) return false;
+
+            string registeredPath;
+            if (s[0] == '"')
+            {
+                int close = s.IndexOf('"', 1);
+                registeredPath = close > 1 ? s.Substring(1, close - 1) : s.Trim('"');
+            }
+            else
+            {
+                int space = s.IndexOf(' ');
+                registeredPath = space > 0 ? s.Substring(0, space) : s;
+            }
+
+            if (string.IsNullOrEmpty(expectedExePath))
+            {
+                return registeredPath.Length > 0;
+            }
+
+            try
+            {
+                string normReg = Path.GetFullPath(registeredPath).TrimEnd('\\');
+                string normExp = Path.GetFullPath(expectedExePath.Trim().Trim('"')).TrimEnd('\\');
+                return string.Equals(normReg, normExp, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return string.Equals(registeredPath, expectedExePath.Trim().Trim('"'), StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         public static bool SetEnabled(bool enable, string exePath)

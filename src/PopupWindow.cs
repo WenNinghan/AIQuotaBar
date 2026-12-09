@@ -39,8 +39,11 @@ namespace AIQuotaBar
         private int _activeTab; // 0 = Quota, 1 = Stats
         private bool _statsGroupByModel;
         private DateTime _lastHiddenUtc;
+        private Rect _lastAnchorRectDip = Rect.Empty;
+        private bool _hasAnchor;
 
         public bool PreviewMode;
+        public int ActiveTab { get { return _activeTab; } }
 
         public event Action ToggleModeRequested;
         public event Action RefreshRequested;
@@ -408,7 +411,10 @@ namespace AIQuotaBar
             }
             else
             {
-                double maxH = PreviewMode ? double.PositiveInfinity : Math.Max(420.0, SystemParameters.WorkArea.Height - 170.0);
+                Rect workArea = _hasAnchor
+                    ? Win32Helper.GetMonitorWorkAreaDipForRect(this, _lastAnchorRectDip)
+                    : SystemParameters.WorkArea;
+                double maxH = PreviewMode ? double.PositiveInfinity : Math.Max(420.0, workArea.Height - 170.0);
                 _cardsScroll.MaxHeight = maxH;
                 _cardsScroll.VerticalScrollBarVisibility = PreviewMode ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
 
@@ -436,7 +442,7 @@ namespace AIQuotaBar
                     }
                     if (snapshot.Analytics != null && snapshot.Analytics.ExtraToolsChannel != null)
                     {
-                        _cardsPanel.Children.Add(BuildExtraChannelCard(snapshot.Analytics.ExtraToolsChannel, "antigravity"));
+                        _cardsPanel.Children.Add(BuildExtraChannelCard(snapshot.Analytics.ExtraToolsChannel, "other"));
                     }
                 }
                 else if (snapshot.Analytics != null && snapshot.Analytics.Families != null)
@@ -466,6 +472,10 @@ namespace AIQuotaBar
                 : L10n.T("Startup: Off", "开机自启：关");
             _btnExit.Content = L10n.T("Exit", "退出");
             ApplyChromeColors(isRefreshing);
+            if (IsVisible && !PreviewMode && _hasAnchor)
+            {
+                RepositionForAnchor();
+            }
         }
 
         private Border BuildOnboardingCard()
@@ -551,28 +561,50 @@ namespace AIQuotaBar
 
         public void ShowAboveAnchor(Rect anchorRectDip)
         {
-            Rect work = SystemParameters.WorkArea;
+            _lastAnchorRectDip = anchorRectDip;
+            _hasAnchor = true;
             if (!IsVisible)
             {
                 Left = -10000;
                 Top = -10000;
                 Show();
             }
+            RepositionForAnchor();
+            Activate();
+        }
+
+        private void RepositionForAnchor()
+        {
+            if (!_hasAnchor) return;
+            Rect work = Win32Helper.GetMonitorWorkAreaDipForRect(this, _lastAnchorRectDip);
             UpdateLayout();
             double w = ActualWidth > 10 ? ActualWidth : Width;
             double h = ActualHeight > 10 ? ActualHeight : 480;
 
-            double left = anchorRectDip.Left - 12.0;
+            double left = _lastAnchorRectDip.Left - 12.0;
             if (left + w > work.Right - 4) left = work.Right - w - 4;
             if (left < work.Left + 2) left = work.Left + 2;
 
-            double bottom = Math.Min(anchorRectDip.Top, work.Bottom);
-            double top = bottom - h + 4.0;
-            if (top < work.Top + 4) top = work.Top + 4;
+            // Expand downward if taskbar/anchor sits in the upper half of the monitor; upward otherwise.
+            double anchorCenterY = _lastAnchorRectDip.Top + _lastAnchorRectDip.Height / 2.0;
+            double workCenterY = work.Top + work.Height / 2.0;
+            double top;
+            if (anchorCenterY < workCenterY)
+            {
+                top = Math.Max(_lastAnchorRectDip.Bottom, work.Top) - 4.0;
+                if (top + h > work.Bottom - 4) top = work.Bottom - h - 4;
+                if (top < work.Top + 4) top = work.Top + 4;
+            }
+            else
+            {
+                double bottom = Math.Min(_lastAnchorRectDip.Top, work.Bottom);
+                top = bottom - h + 4.0;
+                if (top + h > work.Bottom - 4) top = work.Bottom - h - 4;
+                if (top < work.Top + 4) top = work.Top + 4;
+            }
 
             Left = left;
             Top = top;
-            Activate();
         }
 
         private static Color AccentFor(string id)
@@ -859,7 +891,7 @@ namespace AIQuotaBar
 
             string noteStr = (w7 != null && !string.IsNullOrEmpty(w7.EstimateNote))
                 ? w7.EstimateNote
-                : ((w7 != null && w7.UsedPercent > 0.1)
+                : ((w7 != null && w7.HasEstimate && w7.UsedPercent > 0.1)
                     ? (L10n.IsZh
                         ? string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", w7.UsedPercent)
                         : string.Format(CultureInfo.InvariantCulture, "Est. from {0:0.#}% burn", w7.UsedPercent))
@@ -918,6 +950,13 @@ namespace AIQuotaBar
                 : string.Format(CultureInfo.InvariantCulture, "{0:0.0}x ROI", ga.RoiMultiplier);
             Border roiPill = CreatePillTag(roiText, roiBg, roiFg, true);
             roiPill.HorizontalAlignment = HorizontalAlignment.Right;
+            if (ga.PaygApi30dCostUsd > 0.01)
+            {
+                double subVal = ga.Subscription30dCostUsd > 0.0 ? ga.Subscription30dCostUsd : Math.Max(0.0, ga.Rolling30dCostUsd - ga.PaygApi30dCostUsd);
+                roiPill.ToolTip = L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "订阅池等效 {0} / 月费 {1}（已剔除按量 API {2}）", TokenFormatter.FormatUsd(subVal), TokenFormatter.FormatUsd(ga.MonthlyPlanTotalUsd), TokenFormatter.FormatUsd(ga.PaygApi30dCostUsd))
+                    : string.Format(CultureInfo.InvariantCulture, "Plan pools {0} / {1} plan (excludes {2} pay-as-you-go API)", TokenFormatter.FormatUsd(subVal), TokenFormatter.FormatUsd(ga.MonthlyPlanTotalUsd), TokenFormatter.FormatUsd(ga.PaygApi30dCostUsd));
+            }
             hdr.Children.Add(roiPill);
             stack.Children.Add(hdr);
 
@@ -975,7 +1014,7 @@ namespace AIQuotaBar
                 Border seg = new Border();
                 seg.CornerRadius = new CornerRadius(3);
                 seg.Margin = new Thickness(bar.Children.Count == 0 ? 0 : 2, 0, 0, 0);
-                seg.Background = ThemePalette.B((Color)ColorConverter.ConvertFromString(channels[i].AccentHex));
+                seg.Background = ThemePalette.B(ThemePalette.SafeParseColor(channels[i].AccentHex, Color.FromRgb(100, 116, 139)));
                 seg.ToolTip = string.Format(
                     CultureInfo.InvariantCulture,
                     "{0}: {1} ({2:0.#}%) · {3} tokens",
@@ -1001,7 +1040,7 @@ namespace AIQuotaBar
                 Ellipse dot = new Ellipse();
                 dot.Width = 6;
                 dot.Height = 6;
-                dot.Fill = ThemePalette.B((Color)ColorConverter.ConvertFromString(channels[i].AccentHex));
+                dot.Fill = ThemePalette.B(ThemePalette.SafeParseColor(channels[i].AccentHex, Color.FromRgb(100, 116, 139)));
                 dot.Margin = new Thickness(0, 0, 4, 0);
                 dot.VerticalAlignment = VerticalAlignment.Center;
                 item.Children.Add(dot);
@@ -1083,7 +1122,7 @@ namespace AIQuotaBar
 
         private Border BuildExtraChannelCard(ChannelBreakdown ch, string iconId)
         {
-            Color accent = (Color)ColorConverter.ConvertFromString(ch.AccentHex);
+            Color accent = ThemePalette.SafeParseColor(ch.AccentHex, Color.FromRgb(100, 116, 139));
             Border card = CreateCardShell(false);
             StackPanel stack = new StackPanel();
 
@@ -1181,7 +1220,7 @@ namespace AIQuotaBar
 
         private Border BuildModelFamilyCard(ModelFamilySummary fam)
         {
-            Color accent = (Color)ColorConverter.ConvertFromString(fam.AccentHex);
+            Color accent = ThemePalette.SafeParseColor(fam.AccentHex, Color.FromRgb(100, 116, 139));
             Border card = CreateCardShell(false);
             StackPanel stack = new StackPanel();
 
@@ -1401,7 +1440,9 @@ namespace AIQuotaBar
                 try
                 {
                     PricingConfig.LoadOrCreate();
-                    Process.Start("notepad.exe", "\"" + PricingConfig.PricingFilePath + "\"");
+                    using (Process proc = Process.Start("notepad.exe", "\"" + PricingConfig.PricingFilePath + "\""))
+                    {
+                    }
                 }
                 catch
                 {
@@ -1499,7 +1540,7 @@ namespace AIQuotaBar
 
         private Border BuildLowQuotaAlert(QuotaWindow neck, QuotaWindow other)
         {
-            if (neck == null || other == null) return null;
+            if (neck == null) return null;
             int sev = ThemePalette.Severity(neck.RemainingPercent);
             if (sev == 0) return null;
 
@@ -1654,6 +1695,11 @@ namespace AIQuotaBar
             }
 
             Grid top = new Grid();
+            ColumnDefinition tc0 = new ColumnDefinition(); tc0.Width = GridLength.Auto;
+            ColumnDefinition tc1 = new ColumnDefinition(); tc1.Width = new GridLength(1, GridUnitType.Star);
+            top.ColumnDefinitions.Add(tc0);
+            top.ColumnDefinitions.Add(tc1);
+
             StackPanel leftGroup = new StackPanel();
             leftGroup.Orientation = Orientation.Horizontal;
             leftGroup.HorizontalAlignment = HorizontalAlignment.Left;
@@ -1678,11 +1724,15 @@ namespace AIQuotaBar
                 chip.Child = ct;
                 leftGroup.Children.Add(chip);
             }
+            Grid.SetColumn(leftGroup, 0);
             top.Children.Add(leftGroup);
 
             double pct = w.GetDisplayPercent(showRemaining);
             TextBlock right = new TextBlock();
             right.HorizontalAlignment = HorizontalAlignment.Right;
+            right.VerticalAlignment = VerticalAlignment.Center;
+            right.Margin = new Thickness(6, 0, 0, 0);
+            right.TextTrimming = TextTrimming.CharacterEllipsis;
 
             Run pctRun = new Run(TimeFormatter.FormatPercent(pct));
             pctRun.FontFamily = UiFonts.Numeric;
@@ -1700,6 +1750,7 @@ namespace AIQuotaBar
                 resetRun.Foreground = ThemePalette.B(_pal.IsLight ? Color.FromRgb(148, 163, 184) : Color.FromRgb(100, 116, 139));
                 right.Inlines.Add(resetRun);
             }
+            Grid.SetColumn(right, 1);
             top.Children.Add(right);
             sp.Children.Add(top);
 

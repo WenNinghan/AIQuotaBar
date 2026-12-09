@@ -46,7 +46,11 @@ namespace AIQuotaBar
             {
                 return CreateAntigravityLogo(size);
             }
-            return CreateClaudeLogo(size);
+            if (providerId == "claude" || providerId == "claude_code")
+            {
+                return CreateClaudeLogo(size);
+            }
+            return CreateGenericLogo(size, isLight);
         }
 
         // Taskbar badge: thin progress ring with the provider logo centered inside.
@@ -135,42 +139,69 @@ namespace AIQuotaBar
             grad.GradientStops.Add(new GradientStop(Color.FromRgb(59, 130, 246), 0.0));
             grad.GradientStops.Add(new GradientStop(Color.FromRgb(124, 58, 237), 0.6));
             grad.GradientStops.Add(new GradientStop(Color.FromRgb(239, 68, 68), 1.0));
+            grad.Freeze();
+            Geometry archGeo = Geometry.Parse("M 3.5,20.5 C 7,10 10,3.5 12,3.5 C 14,3.5 17,10 20.5,20.5 C 17.5,16 15,14 12,14 C 9,14 6.5,16 3.5,20.5 Z");
+            archGeo.Freeze();
             Path arch = new Path();
-            arch.Data = Geometry.Parse("M 3.5,20.5 C 7,10 10,3.5 12,3.5 C 14,3.5 17,10 20.5,20.5 C 17.5,16 15,14 12,14 C 9,14 6.5,16 3.5,20.5 Z");
+            arch.Data = archGeo;
             arch.Fill = grad;
             c.Children.Add(arch);
             vb.Child = c;
             return vb;
         }
 
+        private static FrameworkElement CreateGenericLogo(double size, bool isLight)
+        {
+            Viewbox vb = new Viewbox();
+            vb.Width = size;
+            vb.Height = size;
+            Canvas c = new Canvas();
+            c.Width = 24;
+            c.Height = 24;
+
+            Brush fg = ThemePalette.B(isLight ? Color.FromRgb(100, 116, 139) : Color.FromRgb(148, 163, 184));
+            Geometry geo = Geometry.Parse("M 4,4 H 10 V 10 H 4 Z M 14,4 H 20 V 10 H 14 Z M 4,14 H 10 V 20 H 4 Z M 14,14 H 20 V 20 H 14 Z");
+            geo.Freeze();
+            Path p = new Path();
+            p.Data = geo;
+            p.Fill = fg;
+            c.Children.Add(p);
+            vb.Child = c;
+            return vb;
+        }
+
         private static ImageSource TryExtractExeIcon(string exePath, int px)
         {
+            IntPtr hLarge = IntPtr.Zero;
+            IntPtr hSmall = IntPtr.Zero;
             try
             {
                 if (!File.Exists(exePath)) return null;
-                IntPtr hLarge;
-                IntPtr hSmall;
                 uint sizeArg = (uint)(px | (16 << 16));
                 int hr = SHDefExtractIcon(exePath, 0, 0, out hLarge, out hSmall, sizeArg);
                 if (hr == 0 && hLarge != IntPtr.Zero)
                 {
                     BitmapSource src = Imaging.CreateBitmapSourceFromHIcon(hLarge, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
                     src.Freeze();
-                    DestroyIcon(hLarge);
-                    if (hSmall != IntPtr.Zero) DestroyIcon(hSmall);
                     return src;
                 }
-                SD.Icon ico = SD.Icon.ExtractAssociatedIcon(exePath);
-                if (ico != null)
+                using (SD.Icon ico = SD.Icon.ExtractAssociatedIcon(exePath))
                 {
-                    BitmapSource src2 = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                    src2.Freeze();
-                    ico.Dispose();
-                    return src2;
+                    if (ico != null)
+                    {
+                        BitmapSource src2 = Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                        src2.Freeze();
+                        return src2;
+                    }
                 }
             }
             catch
             {
+            }
+            finally
+            {
+                if (hLarge != IntPtr.Zero) DestroyIcon(hLarge);
+                if (hSmall != IntPtr.Zero) DestroyIcon(hSmall);
             }
             return null;
         }
@@ -206,6 +237,7 @@ namespace AIQuotaBar
                 fig.Segments.Add(new LineSegment(pB, true));
                 PathGeometry geo = new PathGeometry();
                 geo.Figures.Add(fig);
+                geo.Freeze();
 
                 Path ray = new Path();
                 ray.Data = geo;
@@ -230,37 +262,47 @@ namespace AIQuotaBar
 
         public static SD.Icon CreateTrayIcon()
         {
-            SD.Bitmap bmp = new SD.Bitmap(32, 32);
-            using (SD.Graphics g = SD.Graphics.FromImage(bmp))
+            using (SD.Bitmap bmp = new SD.Bitmap(32, 32))
             {
-                g.SmoothingMode = SD2.SmoothingMode.AntiAlias;
-                g.Clear(SD.Color.Transparent);
+                using (SD.Graphics g = SD.Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SD2.SmoothingMode.AntiAlias;
+                    g.Clear(SD.Color.Transparent);
 
-                using (SD.Pen p1 = new SD.Pen(SD.Color.FromArgb(16, 163, 127), 3.6f))
-                {
-                    p1.StartCap = SD2.LineCap.Round;
-                    p1.EndCap = SD2.LineCap.Round;
-                    g.DrawArc(p1, 4, 4, 24, 24, -90, 105);
+                    using (SD.Pen p1 = new SD.Pen(SD.Color.FromArgb(16, 163, 127), 3.6f))
+                    {
+                        p1.StartCap = SD2.LineCap.Round;
+                        p1.EndCap = SD2.LineCap.Round;
+                        g.DrawArc(p1, 4, 4, 24, 24, -90, 105);
+                    }
+                    using (SD.Pen p2 = new SD.Pen(SD.Color.FromArgb(124, 58, 237), 3.6f))
+                    {
+                        p2.StartCap = SD2.LineCap.Round;
+                        p2.EndCap = SD2.LineCap.Round;
+                        g.DrawArc(p2, 4, 4, 24, 24, 30, 105);
+                    }
+                    using (SD.Pen p3 = new SD.Pen(SD.Color.FromArgb(217, 119, 87), 3.6f))
+                    {
+                        p3.StartCap = SD2.LineCap.Round;
+                        p3.EndCap = SD2.LineCap.Round;
+                        g.DrawArc(p3, 4, 4, 24, 24, 150, 105);
+                    }
                 }
-                using (SD.Pen p2 = new SD.Pen(SD.Color.FromArgb(124, 58, 237), 3.6f))
+
+                IntPtr hIcon = IntPtr.Zero;
+                try
                 {
-                    p2.StartCap = SD2.LineCap.Round;
-                    p2.EndCap = SD2.LineCap.Round;
-                    g.DrawArc(p2, 4, 4, 24, 24, 30, 105);
+                    hIcon = bmp.GetHicon();
+                    using (SD.Icon tmp = SD.Icon.FromHandle(hIcon))
+                    {
+                        return (SD.Icon)tmp.Clone();
+                    }
                 }
-                using (SD.Pen p3 = new SD.Pen(SD.Color.FromArgb(217, 119, 87), 3.6f))
+                finally
                 {
-                    p3.StartCap = SD2.LineCap.Round;
-                    p3.EndCap = SD2.LineCap.Round;
-                    g.DrawArc(p3, 4, 4, 24, 24, 150, 105);
+                    if (hIcon != IntPtr.Zero) DestroyIcon(hIcon);
                 }
             }
-
-            IntPtr hIcon = bmp.GetHicon();
-            SD.Icon icon = (SD.Icon)SD.Icon.FromHandle(hIcon).Clone();
-            DestroyIcon(hIcon);
-            bmp.Dispose();
-            return icon;
         }
     }
 }

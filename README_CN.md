@@ -2,7 +2,7 @@
 
 # AIQuotaBar
 
-**一款仅 ~180 KB、无框直融 Windows 11/10 任务栏的 AI 额度与 Token 燃烧监视器**  
+**一款仅 197.5 KB、无框直融 Windows 11/10 任务栏的 AI 额度与 Token 燃烧监视器**  
 *瓶颈优先 5h/7d 监控、时间基准刻度线、30 天全平台回本总账与一键战报卡 —— 零 Electron、零遥测、100% 纯本地。*
 
 <p>
@@ -11,7 +11,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Size-~180%20KB%20Single%20EXE-10B981?style=flat-square" alt="180KB Native EXE" />
+  <img src="https://img.shields.io/badge/Size-197.5%20KB%20Single%20EXE-10B981?style=flat-square" alt="197.5 KB Native EXE" />
   <img src="https://img.shields.io/badge/Runtime-.NET%204.x%20Built--in-7C3AED?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Privacy-100%25%20Local-F97316?style=flat-square" alt="100% Local" />
   <img src="https://img.shields.io/badge/UI-EN%20%2F%20%E4%B8%AD%E6%96%87-3B82F6?style=flat-square" alt="中英双语" />
@@ -31,8 +31,8 @@
 日常同时使用 **Claude Code**、**OpenAI Codex CLI**、**Antigravity（Gemini / Claude 池）** 与 **CC-Switch** 写代码时，最容易遇到三个痛点：
 
 1. **被 5 小时额度误导**：5h 池还剩 `74%`，看似充裕，但 **7 天周限额只剩 `6.8%`**——真正决定你还能不能写下去的是周限额。AIQuotaBar 用**「瓶颈优先」**逻辑，始终把最先见底的限额推到第一层级。
-2. **订阅到底回本没有、哪个会话最烧钱**：自动增量扫描本机日志，精准汇总近 30 天等效 API 费用、订阅回本倍率、缓存命中率、7 日趋势曲线及跨渠道 **吞金兽 Top 3**。
-3. **不想为了看三个数字常驻 300 MB 的 Electron**：纯 C# WPF 原生编译，直接调用 Windows 自带的 `.NET Framework 4.x`（`csc.exe`），单文件仅 **~180 KB**，内置 Per-Monitor DPI v2 清单，零运行依赖、零常驻后台服务。
+2. **订阅到底回本没有、哪个会话最烧钱**：自动增量扫描本机日志，精准汇总近 30 天等效 API 费用、订阅池专属回本倍率（自动剔除按量自费 API）、缓存命中率、7 日趋势曲线及跨渠道 **吞金兽 Top 3**。
+3. **不想为了看三个数字常驻 300 MB 的 Electron**：纯 C# WPF 原生编译，直接调用 Windows 自带的 `.NET Framework 4.x`（`csc.exe`），单文件仅 **197.5 KB（`202,240` 字节）**，内置 Per-Monitor DPI v2 清单，零运行依赖、零常驻后台服务。
 
 ---
 
@@ -94,13 +94,14 @@ AIQuotaBar **自身不发起任何外网请求、不抓 Cookie、不注入其他
 
 | 数据源 | 只读扫描路径 | 读取内容 |
 | :--- | :--- | :--- |
-| **Claude Code** | `CLAUDE_CONFIG_DIR/projects/**/*.jsonl` 与 `~/.claude/projects/**/*.jsonl` | 按消息 ID 去重统计 `input`、`cache_creation`（1.25× 写缓存）、`cache_read`、`output`，独立展示 5h/7d/30d 消耗与缓存命中率 |
-| **OpenAI Codex CLI** | `CODEX_HOME/sessions/**/*.jsonl` 与 `~/.codex/sessions/**/*.jsonl` | 共享非独占方式（`FileShare.ReadWrite`）读取 `payload.rate_limits`（5h/7d 剩余比例、重置时间、套餐标签）及增量 Token |
-| **Antigravity (`agy`)** *（可选）* | 调用官方 CLI `agy usage --json` + `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` | 异步双流无死锁读取 Gemini 池 / Claude 池 5h/7d 额度与本机对话 Token；未安装 `agy.exe` 时自动隐藏 |
-| **CC-Switch** *（可选）* | 通过 Windows 内置 `winsqlite3.dll` 只读（`SQLITE_OPEN_READONLY`）查询 `~/.cc-switch/cc-switch.db` | 仅查询 `proxy_request_logs` 用量列并自动去重，绝不读取密钥/认证表 |
+| **Claude Code** | `CLAUDE_CONFIG_DIR/projects/**/*.jsonl` 与 `~/.claude/projects/**/*.jsonl` | 按 `message.id` 流式去重（保留最终累计最大 `output_tokens`），统计 `input`、`cache_creation`（1.25× 写缓存）、`cache_read`、`output` |
+| **OpenAI Codex CLI** | `CODEX_HOME/sessions/**/*.jsonl`、`~/.codex/sessions/**/*.jsonl` 与 `session_index.jsonl` | 共享非独占尾块逆向扫描（`FileShare.ReadWrite`）读取 `payload.rate_limits`（5h/7d 剩余比例、重置时间、套餐标签）、增量 Token 与会话标题 |
+| **Antigravity (`agy`)** *（可选）* | 调用官方 CLI `agy usage --json` + `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` | 异步双流无死锁读取 Gemini 池 / Claude&GPT 池 5h/7d 额度，并结构化解析 JSON 响应事件（彻底免疫工具输出伪造 Token）；未安装 `agy.exe` 时自动隐藏 |
+| **CC-Switch** *（可选）* | 通过 Windows 内置 `winsqlite3.dll`（WAL 安全只读 + `SQLITE_DONE` 完整性校验）查询 `~/.cc-switch/cc-switch.db` | 仅查询 `proxy_request_logs` 用量列并按时间戳/Token 指纹细粒度去重，绝不读取密钥/认证表 |
 
-- **隐私模式**：右键托盘可一键开启「隐私模式（隐藏会话标题）」，UI 与本地缓存全部脱敏显示为 `Codex 会话 #1` 等；`--dump-data` 默认强制脱敏。
-- **零静默写盘**：`layout_debug.txt` 默认关闭，仅传 `--debug` 时输出。
+- **隐私模式与默认脱敏落盘**：默认 `PersistConversationTitles: false`，绝不将原始会话首句明文写入磁盘 `data/cache.json`；右键托盘亦可一键开启「隐私模式」同步隐藏界面标题；`--dump-data` 仅输出脱敏 JSON 至标准输出（仅显式传 `--out <path>` 时才落盘）。
+- **零静默写盘与原子持久化**：`layout_debug.txt` 默认关闭（仅 `--debug` 开启），配置与缓存均使用 `.tmp` + `File.Replace` 原子写入。
+- **Windows 10 适配说明**：Windows 11 下自动探测居中/左对齐任务栏空白间隙；Windows 10 下因无 Win11 XAML `StartButton`/`WidgetsButton` 控件 ID，将自动降级到任务栏中右安全区，按住左右拖动即可永久固定偏好位置。
 
 ---
 
@@ -114,7 +115,7 @@ AIQuotaBar **自身不发起任何外网请求、不抓 Cookie、不注入其他
 git clone https://github.com/WenNinghan/AIQuotaBar.git
 cd AIQuotaBar
 .\build.ps1
-.\run_tests.ps1   # 运行全部 12 项自动化单元测试与 PNG 渲染校验
+.\run_tests.ps1   # 运行全部 20 项自动化单元测试与 PNG 渲染校验（也可运行 .\test.ps1）
 .\AIQuotaBar.exe
 ```
 

@@ -25,6 +25,8 @@ namespace AIQuotaBar
         private TaskbarStripWindow _stripWindow;
         private PopupWindow _popupWindow;
         private Forms.NotifyIcon _notifyIcon;
+        private System.Drawing.Icon _trayIcon;
+        private Forms.ContextMenuStrip _trayMenu;
         private Forms.ToolStripMenuItem _miOpen;
         private Forms.ToolStripMenuItem _miRefresh;
         private Forms.ToolStripMenuItem _miModeToggle;
@@ -83,7 +85,7 @@ namespace AIQuotaBar
 
             _uiTickTimer = new DispatcherTimer();
             _uiTickTimer.Interval = TimeSpan.FromSeconds(30);
-            _uiTickTimer.Tick += delegate { SyncAllViews(); };
+            _uiTickTimer.Tick += delegate { SyncPeriodicTick(); };
             _uiTickTimer.Start();
 
             TriggerRefreshAsync();
@@ -98,11 +100,13 @@ namespace AIQuotaBar
         private void SetupTrayIcon()
         {
             _notifyIcon = new Forms.NotifyIcon();
-            _notifyIcon.Icon = Icons.CreateTrayIcon();
+            _trayIcon = Icons.CreateTrayIcon();
+            _notifyIcon.Icon = _trayIcon;
             _notifyIcon.Text = "AIQuotaBar";
             _notifyIcon.Visible = true;
 
-            Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
+            _trayMenu = new Forms.ContextMenuStrip();
+            Forms.ContextMenuStrip menu = _trayMenu;
 
             _miOpen = new Forms.ToolStripMenuItem();
             _miOpen.Click += delegate { ShowPopupNearTray(); };
@@ -128,7 +132,7 @@ namespace AIQuotaBar
             _miPrivacyToggle.Click += delegate { OnTogglePrivacy(); };
 
             _miAutoStartToggle = new Forms.ToolStripMenuItem();
-            _miAutoStartToggle.Checked = AutoStartHelper.IsEnabled();
+            _miAutoStartToggle.Checked = AutoStartHelper.IsEnabled(GetCurrentExePath());
             _miAutoStartToggle.Click += delegate { OnToggleAutoStart(); };
 
             _miExit = new Forms.ToolStripMenuItem();
@@ -167,6 +171,7 @@ namespace AIQuotaBar
             {
                 return;
             }
+            SyncPopupNow();
             SyncAllViews();
             if (_settings.ShowTaskbarStrip && _stripWindow.IsVisible)
             {
@@ -180,6 +185,7 @@ namespace AIQuotaBar
 
         private void ShowPopupNearTray()
         {
+            SyncPopupNow();
             SyncAllViews();
             Rect anchor = (_settings.ShowTaskbarStrip && _stripWindow.IsVisible)
                 ? _stripWindow.GetAnchorRectDip()
@@ -199,6 +205,7 @@ namespace AIQuotaBar
             CacheStore.SaveSettings(_settings);
             _stripWindow.UpdateData(_snapshot, _settings);
             _stripWindow.Reposition();
+            _stripWindow.ProbeGapAsync();
         }
 
         private void SetTaskbarStripVisible(bool visible)
@@ -262,7 +269,9 @@ namespace AIQuotaBar
                     string saved = BurnCardExporter.ExportBurnCard(_snapshot, dlg.FileName, dark);
                     try
                     {
-                        Process.Start("explorer.exe", "/select,\"" + saved + "\"");
+                        using (Process p = Process.Start("explorer.exe", "/select,\"" + saved + "\""))
+                        {
+                        }
                     }
                     catch
                     {
@@ -274,19 +283,60 @@ namespace AIQuotaBar
             }
         }
 
+        private static string GetCurrentExePath()
+        {
+            try { return System.Reflection.Assembly.GetExecutingAssembly().Location; }
+            catch { return ""; }
+        }
+
         private void OnToggleAutoStart()
         {
-            bool next = !AutoStartHelper.IsEnabled();
-            string exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            string exePath = GetCurrentExePath();
+            bool next = !AutoStartHelper.IsEnabled(exePath);
             AutoStartHelper.SetEnabled(next, exePath);
             SyncAllViews();
         }
 
+        // Periodic 30-second countdown refresh: skip rebuilding hidden PopupWindow (and avoid
+        // disturbing scrolling/tooltips on the visible Stats tab when data hasn't changed).
+        private void SyncPeriodicTick()
+        {
+            bool autoStart = AutoStartHelper.IsEnabled(GetCurrentExePath());
+            if (_popupWindow != null && _popupWindow.IsVisible && _popupWindow.ActiveTab == 0)
+            {
+                _popupWindow.UpdateData(_snapshot, _settings, _isRefreshing, autoStart);
+            }
+            if (_stripWindow != null)
+            {
+                _stripWindow.UpdateData(_snapshot, _settings);
+            }
+            UpdateTrayMenuAndTooltip(autoStart);
+        }
+
         private void SyncAllViews()
         {
-            bool autoStart = AutoStartHelper.IsEnabled();
-            _popupWindow.UpdateData(_snapshot, _settings, _isRefreshing, autoStart);
-            _stripWindow.UpdateData(_snapshot, _settings);
+            bool autoStart = AutoStartHelper.IsEnabled(GetCurrentExePath());
+            if (_popupWindow != null && _popupWindow.IsVisible)
+            {
+                _popupWindow.UpdateData(_snapshot, _settings, _isRefreshing, autoStart);
+            }
+            if (_stripWindow != null)
+            {
+                _stripWindow.UpdateData(_snapshot, _settings);
+            }
+            UpdateTrayMenuAndTooltip(autoStart);
+        }
+
+        private void SyncPopupNow()
+        {
+            if (_popupWindow != null)
+            {
+                _popupWindow.UpdateData(_snapshot, _settings, _isRefreshing, AutoStartHelper.IsEnabled(GetCurrentExePath()));
+            }
+        }
+
+        private void UpdateTrayMenuAndTooltip(bool autoStart)
+        {
 
             if (_miOpen != null) _miOpen.Text = L10n.T("Open Dashboard", "显示额度面板");
             if (_miRefresh != null) _miRefresh.Text = L10n.T("Refresh Now", "立即刷新");
@@ -367,14 +417,45 @@ namespace AIQuotaBar
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                QuotaSnapshot fresh = RefreshAll(baseSnap, s, s.PrivacyMode);
-                _app.Dispatcher.BeginInvoke(new Action(delegate
+                QuotaSnapshot fresh = null;
+                try
                 {
-                    _snapshot = fresh;
-                    _isRefreshing = false;
-                    CacheStore.SaveCache(_snapshot);
-                    SyncAllViews();
-                }));
+                    fresh = RefreshAll(baseSnap, s, s.PrivacyMode);
+                }
+                catch
+                {
+                    fresh = null;
+                }
+                finally
+                {
+                    try
+                    {
+                        _app.Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            try
+                            {
+                                if (fresh != null)
+                                {
+                                    _snapshot = fresh;
+                                    bool persistTitles = _settings != null && _settings.PersistConversationTitles && !_settings.PrivacyMode;
+                                    CacheStore.SaveCache(_snapshot, persistTitles);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                            finally
+                            {
+                                _isRefreshing = false;
+                                SyncAllViews();
+                            }
+                        }));
+                    }
+                    catch
+                    {
+                        _isRefreshing = false;
+                    }
+                }
             });
         }
 
@@ -442,7 +523,20 @@ namespace AIQuotaBar
             if (_notifyIcon != null)
             {
                 _notifyIcon.Visible = false;
+                _notifyIcon.Icon = null;
+                _notifyIcon.ContextMenuStrip = null;
                 _notifyIcon.Dispose();
+                _notifyIcon = null;
+            }
+            if (_trayIcon != null)
+            {
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+            if (_trayMenu != null)
+            {
+                _trayMenu.Dispose();
+                _trayMenu = null;
             }
             _app.Shutdown();
         }
@@ -632,8 +726,10 @@ namespace AIQuotaBar
             GlobalAnalytics ga = new GlobalAnalytics();
             ga.Rolling30dTokens = 1680000000L;
             ga.Rolling30dCostUsd = 584.0;
+            ga.Subscription30dCostUsd = 524.0;
+            ga.PaygApi30dCostUsd = 60.0;
             ga.MonthlyPlanTotalUsd = 220.0;
-            ga.RoiMultiplier = 584.0 / 220.0;
+            ga.RoiMultiplier = 524.0 / 220.0;
             double[] demoDaily = new double[] { 42.5, 68.0, 31.2, 86.4, 54.8, 92.1, 48.6 };
             long[] demoToks = new long[] { 140000000L, 210000000L, 98000000L, 285000000L, 175000000L, 310000000L, 162000000L };
             DateTime d0 = DateTime.Now.Date.AddDays(-6);
@@ -804,9 +900,11 @@ namespace AIQuotaBar
                 QuotaSnapshot snap = QuotaAppController.RefreshAll(prev, settings, redact);
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 string json = ser.Serialize(snap);
-                Directory.CreateDirectory(CacheStore.DataDir);
-                string dumpPath = Path.Combine(CacheStore.DataDir, "last_dump.json");
-                File.WriteAllText(dumpPath, json, new UTF8Encoding(false));
+                string outFile = GetArgValue(args, "--out", "");
+                if (!string.IsNullOrEmpty(outFile) && !outFile.StartsWith("--", StringComparison.Ordinal))
+                {
+                    CacheStore.WriteTextAtomic(outFile, json);
+                }
                 Console.WriteLine(json);
                 return 0;
             }

@@ -2,7 +2,7 @@
 
 # AIQuotaBar
 
-**A ~180 KB native Windows taskbar HUD for Claude Code, Codex & AI token burn**  
+**A ~198 KB native Windows taskbar HUD for Claude Code, Codex & AI token burn**  
 *Bottleneck-first 5h/7d pacing, 30-day subscription ROI, and one-click shareable Burn Cards — zero Electron, zero telemetry, 100% local.*
 
 <p>
@@ -11,7 +11,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Binary-~180%20KB%20Single%20EXE-10B981?style=flat-square" alt="180KB Single EXE" />
+  <img src="https://img.shields.io/badge/Binary-197.5%20KB%20Single%20EXE-10B981?style=flat-square" alt="197.5 KB Single EXE" />
   <img src="https://img.shields.io/badge/Runtime-Built--in%20.NET%204.x-7C3AED?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Privacy-100%25%20Local-F97316?style=flat-square" alt="100% Local" />
   <img src="https://img.shields.io/badge/UI-EN%20%2F%20%E4%B8%AD%E6%96%87-3B82F6?style=flat-square" alt="Bilingual EN/ZH" />
@@ -31,13 +31,13 @@
 If you code daily with **Claude Code**, **OpenAI Codex CLI**, **Antigravity (Gemini / Claude pools)**, or local proxies like **CC-Switch**, you hit three recurring frustrations:
 
 1. **5-hour windows lie to you**: Your 5h pool shows `74%` remaining, so you kick off a huge refactor—only to get rate-limited mid-task because your **7-day rolling cap dropped to `6.8%`**. AIQuotaBar uses **bottleneck-first logic** to always surface whichever cap will hit zero first.
-2. **Blind spending & subscription ROI**: Is your \$20 / \$100 / \$200 monthly coding plan actually paying for itself? AIQuotaBar incrementally parses your local session logs to compute **30-day API-equivalent value**, **ROI multiplier**, **prompt cache hit rate**, and **estimated 5h/7d dollar caps**.
-3. **Why burn 300 MB of RAM on Electron just to watch three numbers?** AIQuotaBar compiles in 2 seconds using Windows' built-in `.NET Framework 4.x` (`csc.exe`) into a **~180 KB single native `.exe`** with Per-Monitor DPI v2 support, zero runtime installs, and zero background servers.
+2. **Blind spending & subscription ROI**: Is your \$20 / \$100 / \$200 monthly coding plan actually paying for itself? AIQuotaBar incrementally parses your local session logs to compute **30-day API-equivalent value**, **subscription-only ROI multiplier** (excluding pay-as-you-go API channels), **prompt cache hit rate**, and **estimated 5h/7d dollar caps**.
+3. **Why burn 300 MB of RAM on Electron just to watch three numbers?** AIQuotaBar compiles in 2 seconds using Windows' built-in `.NET Framework 4.x` (`csc.exe`) into a **197.5 KB (`202,240` bytes) single native `.exe`** with Per-Monitor DPI v2 support, zero runtime installs, and zero background servers.
 
 | Capability | **AIQuotaBar v2.0** | Electron Tray Apps | Manual CLI Checks |
 | :--- | :--- | :--- | :--- |
-| **Binary Footprint** | **~180 KB single `.exe`** (0 external deps) | 120–250 MB bundle | N/A |
-| **Taskbar Integration** | **Borderless native Windows 11/10 strip** | Floating widget / tray icon only | Context-switching terminal |
+| **Binary Footprint** | **197.5 KB single `.exe`** (0 external deps) | 120–250 MB bundle | N/A |
+| **Taskbar Integration** | **Borderless native Windows 11/10 strip** *(Win10 uses safe right-of-center fallback; drag to fine-tune)* | Floating widget / tray icon only | Context-switching terminal |
 | **Auto-Detect Providers** | **Claude Code, Codex, Antigravity, CC-Switch** (hides uninstalled) | Usually single-vendor | Per-tool commands |
 | **Privacy & Telemetry** | **100% local, zero outbound HTTP, Privacy Mode** | Often requires cookies / webviews | Local |
 | **Social Sharing** | **One-click 1200×630 redacted Burn Card PNG** | Manual screenshots | None |
@@ -102,14 +102,15 @@ AIQuotaBar makes **zero outbound network requests of its own**, never scrapes br
 
 | Provider | Local Source Scanned (Read-Only) | What Is Read |
 | :--- | :--- | :--- |
-| **Claude Code** | `CLAUDE_CONFIG_DIR/projects/**/*.jsonl` and `~/.claude/projects/**/*.jsonl` | Message-deduplicated `input`, `cache_creation` (1.25× write), `cache_read`, and `output` tokens for 5h/7d/30d burn & cache hit rate. |
-| **OpenAI Codex CLI** | `CODEX_HOME/sessions/**/*.jsonl` and `~/.codex/sessions/**/*.jsonl` | Shared non-locking reads (`FileShare.ReadWrite`) of `payload.rate_limits` (5h/7d remaining %, reset time, plan tag) and cumulative token usage deltas. |
-| **Antigravity (`agy`)** *(optional)* | Official CLI `agy usage --json` + `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` | Deadlock-free async stdout/stderr query of Gemini & Claude pool 5h/7d quotas and local transcript token counts. Hidden automatically if `agy.exe` is not installed. |
-| **CC-Switch** *(optional)* | OS built-in `winsqlite3.dll` (`SQLITE_OPEN_READONLY`) on `~/.cc-switch/cc-switch.db` | Aggregate usage columns from `proxy_request_logs` only, de-duplicated against Codex/Antigravity/Claude Code. Never reads auth or API key tables. |
+| **Claude Code** | `CLAUDE_CONFIG_DIR/projects/**/*.jsonl` and `~/.claude/projects/**/*.jsonl` | Streaming-safe `message.id` deduplication (keeping final/max cumulative `output_tokens`) for `input`, `cache_creation` (1.25× write), `cache_read`, and `output` tokens across 5h/7d/30d. |
+| **OpenAI Codex CLI** | `CODEX_HOME/sessions/**/*.jsonl`, `~/.codex/sessions/**/*.jsonl`, and `session_index.jsonl` | Shared non-locking reverse-tail reads (`FileShare.ReadWrite`) of `payload.rate_limits` (5h/7d remaining %, reset time, plan tag), `last_token_usage` / cumulative deltas, and optional local session titles. |
+| **Antigravity (`agy`)** *(optional)* | Official CLI `agy usage --json` + `~/.gemini/antigravity*/brain/*/.system_generated/logs/transcript.jsonl` | Deadlock-free async stdout/stderr query of Gemini & Claude/GPT pool 5h/7d quotas and structurally parsed JSON response usage (`PLANNER_RESPONSE`/`CHECKPOINT`/nested `usage`). Hidden automatically if `agy.exe` is not installed. |
+| **CC-Switch** *(optional)* | OS built-in `winsqlite3.dll` (WAL-safe read-only + `SQLITE_DONE` integrity check) on `~/.cc-switch/cc-switch.db` | Aggregate usage columns from `proxy_request_logs` only, granularly de-duplicated by timestamp/token fingerprint against native Claude Code/Codex/Antigravity. Never reads auth or API key tables. |
 
-- **Privacy Mode**: Toggle **Privacy Mode** from the tray menu (or `"PrivacyMode": true` in `data/settings.json`) to anonymize all session titles (`Codex Session #1`, `Claude Session #2`) everywhere in UI and local cache.
-- **Safe Bug Dumps**: `--dump-data` redacts session titles by default unless `--include-titles` is explicitly passed.
-- **Zero Idle Disk Churn**: Diagnostic `layout_debug.txt` is disabled unless launched with `--debug`.
+- **Privacy Mode & Safe Disk Cache**: By default (`"PersistConversationTitles": false`), raw session prompt titles are **never written to `data/cache.json` on disk** (sanitized to `Codex Session #1`, etc. before atomic save). Toggle **Privacy Mode** (`"PrivacyMode": true`) from the tray menu to also redact titles inside the live UI.
+- **Safe Bug Dumps**: `--dump-data` prints redacted JSON to stdout only (never writes `data/last_dump.json` unless `--out <path>` is explicitly supplied; pass `--include-titles` only if you want raw titles).
+- **Zero Idle Disk Churn**: Diagnostic `layout_debug.txt` is disabled unless launched with `--debug`, and all config/cache writes use atomic `.tmp` + `File.Replace`.
+- **Windows 10 Compatibility Note**: On Windows 11, `TaskbarProbe` auto-detects the exact gap between `WidgetsButton` and `StartButton` (or system tray on left-aligned taskbars). On Windows 10 (where those XAML UIA IDs are absent), the strip gracefully falls back to a safe right-of-center taskbar dock and can be dragged horizontally to any preferred position.
 
 ---
 
@@ -142,8 +143,8 @@ Ready-to-publish manifests live under [`packaging/`](packaging/):
 ## CLI & Testing
 
 ```powershell
-# Run the full C# unit & rendering test suite (12 automated tests, zero external deps)
-.\run_tests.ps1
+# Run the full C# unit & rendering test suite (20 automated tests, zero external deps)
+.\run_tests.ps1   # or .\test.ps1
 
 # Export a privacy-safe 1200x630 Burn Card PNG from your real local logs (or add --demo)
 .\AIQuotaBar.exe --export-card burn_card.png --lang en
@@ -152,7 +153,7 @@ Ready-to-publish manifests live under [`packaging/`](packaging/):
 .\AIQuotaBar.exe --render-demo docs\assets --lang en
 .\AIQuotaBar.exe --render-demo docs\assets\zh --lang zh
 
-# Dump redacted snapshot JSON for troubleshooting
+# Dump redacted snapshot JSON to stdout (add --out path.json to save to disk)
 .\AIQuotaBar.exe --dump-data
 
 # Enable layout diagnostics (writes data/layout_debug.txt)
@@ -173,6 +174,7 @@ Auto-created on first run next to `AIQuotaBar.exe`:
   "Language": "auto",
   "HideUninstalledProviders": true,
   "PrivacyMode": false,
+  "PersistConversationTitles": false,
   "EnableCodex": true,
   "EnableAntigravity": true,
   "EnableClaudeCode": true,
@@ -194,10 +196,10 @@ Customize token unit prices and monthly subscription fees anytime via **`Pricing
 AIQuotaBar/
 ├── .github/workflows/ci-release.yml   # Windows CI build, test suite, smoke render & tagged GitHub Releases
 ├── app.manifest                       # Per-Monitor DPI v2 + Windows 10/11 compatibility manifest
-├── build.ps1                          # 2-second single-file native compiler wrapper (csc.exe)
-├── run_tests.ps1                      # Automated C# test runner (12 unit & PNG rendering tests)
+├── build.ps1                          # 2-second single-file native compiler wrapper (csc.exe, /warn:4)
+├── run_tests.ps1 / test.ps1           # Automated C# test runner (20 unit & PNG rendering tests)
 ├── packaging/                         # Scoop & WinGet manifests + release hash updater
-├── tests/AIQuotaBarTests.cs           # Parser, lock-free I/O, pricing, privacy, L10n & PNG tests
+├── tests/AIQuotaBarTests.cs           # Parser, pipe timeout, SQLite WAL, pricing, privacy, handle-leak & PNG tests
 └── src/
     ├── AssemblyInfo.cs                # v2.0.0 metadata
     ├── L10n.cs                        # Zero-dep EN / ZH localization engine

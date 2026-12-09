@@ -135,6 +135,7 @@ namespace AIQuotaBar
             fig.Segments.Add(new ArcSegment(endPt, new Size(radius, radius), 0.0, sweepDeg > 180.0, SweepDirection.Clockwise, true));
             PathGeometry geo = new PathGeometry();
             geo.Figures.Add(fig);
+            geo.Freeze();
 
             Path arc = new Path();
             arc.Data = geo;

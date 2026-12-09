@@ -18,11 +18,13 @@ namespace AIQuotaBar
         private readonly Grid _root;
         private readonly StackPanel _itemsPanel;
         private readonly DispatcherTimer _watchTimer;
+        private readonly DispatcherTimer _reassertTopmostTimer;
         private QuotaSnapshot _snapshot;
         private AppSettings _settings;
         private ThemePalette _pal;
         private Rect _lastTaskbarRect = Rect.Empty;
         private bool _hiddenForFullscreen;
+        private bool _hiddenForAutoHide;
 
         private bool _hasGap;
         private double _gapLeft;
@@ -103,13 +105,45 @@ namespace AIQuotaBar
             MouseLeftButtonUp += OnMouseLeftUp;
             ContextMenu = BuildContextMenu();
 
-            // Read-only geometry watcher: updates position only when taskbar geometry changes,
-            // avoiding periodic cross-process UIAutomation polling.
+            _reassertTopmostTimer = new DispatcherTimer();
+            _reassertTopmostTimer.Interval = TimeSpan.FromMilliseconds(120);
+            _reassertTopmostTimer.Tick += delegate(object s, EventArgs e)
+            {
+                _reassertTopmostTimer.Stop();
+                if (!PreviewMode && IsVisible && !_hiddenForFullscreen && !_hiddenForAutoHide)
+                {
+                    Win32Helper.EnsureTopmostNoActivate(this);
+                }
+            };
+
+            // Read-only geometry, F11 fullscreen, and auto-hide taskbar watcher (zero cross-process UIA polling).
             _watchTimer = new DispatcherTimer();
-            _watchTimer.Interval = TimeSpan.FromSeconds(5);
+            _watchTimer.Interval = TimeSpan.FromSeconds(2);
             _watchTimer.Tick += delegate(object s, EventArgs e)
             {
-                if (PreviewMode || _isDragging || !IsVisible) return;
+                if (PreviewMode || _isDragging) return;
+                if (_settings != null && !_settings.ShowTaskbarStrip) return;
+
+                bool fullscreen = Win32Helper.IsForegroundFullscreen();
+                bool autoHidden = Win32Helper.IsTaskbarCurrentlyHidden();
+                if (fullscreen || autoHidden)
+                {
+                    _hiddenForFullscreen = fullscreen;
+                    _hiddenForAutoHide = autoHidden;
+                    if (IsVisible) Hide();
+                    return;
+                }
+
+                if (_hiddenForFullscreen || _hiddenForAutoHide)
+                {
+                    _hiddenForFullscreen = false;
+                    _hiddenForAutoHide = false;
+                    Show();
+                    Reposition();
+                    Win32Helper.EnsureTopmostNoActivate(this);
+                }
+
+                if (!IsVisible) return;
                 Rect tb = Win32Helper.GetTaskbarRectDip(this);
                 if (tb != _lastTaskbarRect)
                 {
@@ -127,7 +161,7 @@ namespace AIQuotaBar
             _watchTimer.Start();
         }
 
-        private void ProbeGapAsync()
+        public void ProbeGapAsync()
         {
             if (_probing || HasCustomPosition()) return;
             _probing = true;
@@ -155,6 +189,7 @@ namespace AIQuotaBar
         public void Shutdown()
         {
             _watchTimer.Stop();
+            _reassertTopmostTimer.Stop();
             if (_winEventHook != IntPtr.Zero)
             {
                 Win32Helper.UnhookWinEvent(_winEventHook);
@@ -166,34 +201,28 @@ namespace AIQuotaBar
         {
             bool isTaskbar = Win32Helper.IsTaskbarWindow(hwnd);
             bool fullscreen = Win32Helper.IsForegroundFullscreen();
+            bool autoHidden = Win32Helper.IsTaskbarCurrentlyHidden();
             Dispatcher.BeginInvoke(new Action(delegate
             {
                 if (_settings != null && !_settings.ShowTaskbarStrip) return;
-                if (fullscreen)
+                if (fullscreen || autoHidden)
                 {
-                    if (IsVisible)
-                    {
-                        _hiddenForFullscreen = true;
-                        Hide();
-                    }
+                    _hiddenForFullscreen = fullscreen;
+                    _hiddenForAutoHide = autoHidden;
+                    if (IsVisible) Hide();
                     return;
                 }
-                if (_hiddenForFullscreen)
+                if (_hiddenForFullscreen || _hiddenForAutoHide)
                 {
                     _hiddenForFullscreen = false;
+                    _hiddenForAutoHide = false;
                     Show();
                     Reposition();
                 }
                 if (isTaskbar && IsVisible)
                 {
-                    DispatcherTimer once = new DispatcherTimer();
-                    once.Interval = TimeSpan.FromMilliseconds(120);
-                    once.Tick += delegate(object s, EventArgs e)
-                    {
-                        once.Stop();
-                        Win32Helper.EnsureTopmostNoActivate(this);
-                    };
-                    once.Start();
+                    _reassertTopmostTimer.Stop();
+                    _reassertTopmostTimer.Start();
                 }
             }));
         }
@@ -339,8 +368,18 @@ namespace AIQuotaBar
             }
             double w = ActualWidth > 20 ? ActualWidth : 246;
             double left = -1.0;
-            if (HasCustomPosition()) left = _settings.CustomLeftDip;
-            else if (_hasGap) left = _gapLeft + 6.0;
+            if (HasCustomPosition())
+            {
+                left = _settings.CustomLeftDip;
+            }
+            else if (_hasGap)
+            {
+                left = _gapLeft + 6.0;
+                if (_gapRight > _gapLeft + 40.0 && left + w > _gapRight - 6.0)
+                {
+                    left = Math.Max(_gapLeft + 2.0, _gapRight - w - 6.0);
+                }
+            }
             Rect dock = Win32Helper.GetTaskbarDockRect(this, w, Height, left);
             if (Math.Abs(Left - dock.Left) > 0.5) Left = dock.Left;
             if (Math.Abs(Top - dock.Top) > 0.5) Top = dock.Top;
@@ -588,7 +627,7 @@ namespace AIQuotaBar
         {
             if (w == null) return;
             sb.Append("\n").Append(w.GetLocalizedLabel()).Append("  ").Append(TimeFormatter.FormatPercent(w.GetDisplayPercent(showRemaining)));
-            if (w.HasResetTime) sb.Append(" · ").Append(TimeFormatter.FormatResetDisplay(w.ResetAtUnix, w.WindowMinutes));
+            if (w.HasResetTime && w.ResetAtUnix > 0) sb.Append(" · ").Append(TimeFormatter.FormatResetDisplay(w.ResetAtUnix, w.WindowMinutes));
         }
 
         private ContextMenu BuildContextMenu()

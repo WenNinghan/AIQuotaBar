@@ -71,11 +71,21 @@ namespace AIQuotaBar
         }
 
         // The window that runs out first (lowest remaining) is what actually limits usage.
+        // On a tie (e.g. both 0% or both 100%), prefer the longer-horizon window (or later reset).
         public QuotaWindow GetBottleneck()
         {
             if (PrimaryWindow == null) return SecondaryWindow;
             if (SecondaryWindow == null) return PrimaryWindow;
-            return SecondaryWindow.RemainingPercent < PrimaryWindow.RemainingPercent ? SecondaryWindow : PrimaryWindow;
+            double diff = SecondaryWindow.RemainingPercent - PrimaryWindow.RemainingPercent;
+            if (Math.Abs(diff) < 0.001)
+            {
+                if (SecondaryWindow.WindowMinutes != PrimaryWindow.WindowMinutes)
+                {
+                    return SecondaryWindow.WindowMinutes > PrimaryWindow.WindowMinutes ? SecondaryWindow : PrimaryWindow;
+                }
+                return SecondaryWindow.ResetAtUnix > PrimaryWindow.ResetAtUnix ? SecondaryWindow : PrimaryWindow;
+            }
+            return diff < 0.0 ? SecondaryWindow : PrimaryWindow;
         }
 
         public QuotaWindow GetOtherWindow(QuotaWindow w)
@@ -141,6 +151,7 @@ namespace AIQuotaBar
         public string Language { get; set; }
         public bool HideUninstalledProviders { get; set; }
         public bool PrivacyMode { get; set; }
+        public bool PersistConversationTitles { get; set; }
         public bool EnableCodex { get; set; }
         public bool EnableAntigravity { get; set; }
         public bool EnableClaudeCode { get; set; }
@@ -158,6 +169,7 @@ namespace AIQuotaBar
             Language = "auto";
             HideUninstalledProviders = true;
             PrivacyMode = false;
+            PersistConversationTitles = false;
             EnableCodex = true;
             EnableAntigravity = true;
             EnableClaudeCode = true;
@@ -343,6 +355,45 @@ namespace AIQuotaBar
             return new AppSettings();
         }
 
+        public static void WriteTextAtomic(string path, string content)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string tmpPath = path + ".tmp." + System.Diagnostics.Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 8);
+            try
+            {
+                using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (StreamWriter sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                {
+                    sw.Write(content);
+                    sw.Flush();
+                    fs.Flush(true);
+                }
+                if (File.Exists(path))
+                {
+                    File.Replace(tmpPath, path, null, true);
+                }
+                else
+                {
+                    File.Move(tmpPath, path);
+                }
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tmpPath)) File.Delete(tmpPath);
+                }
+                catch
+                {
+                }
+                throw;
+            }
+        }
+
         public static void SaveSettings(AppSettings settings)
         {
             try
@@ -350,7 +401,7 @@ namespace AIQuotaBar
                 Directory.CreateDirectory(DataDir);
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 string json = ser.Serialize(settings);
-                File.WriteAllText(SettingsFilePath, json, new UTF8Encoding(false));
+                WriteTextAtomic(SettingsFilePath, json);
             }
             catch
             {
@@ -389,15 +440,43 @@ namespace AIQuotaBar
 
         public static void SaveCache(QuotaSnapshot snapshot)
         {
+            SaveCache(snapshot, false);
+        }
+
+        public static void SaveCache(QuotaSnapshot snapshot, bool persistConversationTitles)
+        {
+            if (snapshot == null) return;
+            List<string> savedTitles = null;
+            List<SessionBurner> burners = (snapshot.Analytics != null) ? snapshot.Analytics.TopBurners7d : null;
             try
             {
                 Directory.CreateDirectory(DataDir);
+                // By default, never persist raw conversation prompt titles to cache.json on disk.
+                if (!persistConversationTitles && burners != null && burners.Count > 0)
+                {
+                    savedTitles = new List<string>(burners.Count);
+                    for (int i = 0; i < burners.Count; i++)
+                    {
+                        savedTitles.Add(burners[i].Title);
+                        burners[i].Title = TokenLedgerService.FormatRedactedTitle(burners[i].ProviderId, i + 1);
+                    }
+                }
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 string json = ser.Serialize(snapshot);
-                File.WriteAllText(CacheFilePath, json, new UTF8Encoding(false));
+                WriteTextAtomic(CacheFilePath, json);
             }
             catch
             {
+            }
+            finally
+            {
+                if (savedTitles != null && burners != null)
+                {
+                    for (int i = 0; i < savedTitles.Count && i < burners.Count; i++)
+                    {
+                        burners[i].Title = savedTitles[i];
+                    }
+                }
             }
         }
     }

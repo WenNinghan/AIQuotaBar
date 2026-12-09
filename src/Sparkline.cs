@@ -124,12 +124,14 @@ namespace AIQuotaBar
 
             PathGeometry areaGeo = new PathGeometry();
             areaGeo.Figures.Add(areaFig);
+            areaGeo.Freeze();
 
             LinearGradientBrush areaBrush = new LinearGradientBrush();
             areaBrush.StartPoint = new Point(0, 0);
             areaBrush.EndPoint = new Point(0, 1);
             areaBrush.GradientStops.Add(new GradientStop(Color.FromArgb(68, accent.R, accent.G, accent.B), 0.0));
             areaBrush.GradientStops.Add(new GradientStop(Color.FromArgb(4, accent.R, accent.G, accent.B), 1.0));
+            areaBrush.Freeze();
 
             Path areaPath = new Path();
             areaPath.Data = areaGeo;
@@ -142,6 +144,7 @@ namespace AIQuotaBar
             AddSmoothSegments(lineFig, pts);
             PathGeometry lineGeo = new PathGeometry();
             lineGeo.Figures.Add(lineFig);
+            lineGeo.Freeze();
 
             Path linePath = new Path();
             linePath.Data = lineGeo;

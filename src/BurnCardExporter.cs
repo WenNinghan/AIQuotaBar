@@ -54,6 +54,7 @@ namespace AIQuotaBar
                 bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(248, 250, 252), 0.0));
                 bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(241, 245, 252), 1.0));
             }
+            bgBrush.Freeze();
             root.Background = bgBrush;
 
             Color fgPrimary = darkTheme ? Color.FromRgb(248, 250, 252) : Color.FromRgb(15, 23, 42);
@@ -195,7 +196,7 @@ namespace AIQuotaBar
                 {
                     ModelFamilySummary f = ga.Families[i];
                     double frac = Math.Max(0.0, Math.Min(1.0, f.CostUsd30d / famTotal));
-                    Color cAccent = (Color)ColorConverter.ConvertFromString(f.AccentHex);
+                    Color cAccent = ThemePalette.SafeParseColor(f.AccentHex, Color.FromRgb(100, 116, 139));
 
                     StackPanel rowItem = new StackPanel();
                     rowItem.Margin = new Thickness(0, i == 0 ? 8 : 7, 0, 0);
@@ -247,7 +248,7 @@ namespace AIQuotaBar
             Grid ftr = new Grid();
             ftr.Margin = new Thickness(2, 10, 2, 0);
             TextBlock leftFtr = MakeText(
-                L10n.T("Native Windows Taskbar HUD · Zero Electron · ~180 KB Single EXE", "Windows 任务栏原生监视器 · 零 Electron · ~180 KB 单文件"),
+                L10n.T("Native Windows Taskbar HUD · Zero Electron · ~198 KB Single EXE", "Windows 任务栏原生监视器 · 零 Electron · ~198 KB 单文件"),
                 UiFonts.Main, 8.6, FontWeights.Normal, fgSecondary);
             leftFtr.HorizontalAlignment = HorizontalAlignment.Left;
             ftr.Children.Add(leftFtr);
@@ -302,6 +303,7 @@ namespace AIQuotaBar
             bg.GradientStops.Add(new GradientStop(Color.FromRgb(11, 15, 25), 0.0));
             bg.GradientStops.Add(new GradientStop(Color.FromRgb(20, 26, 44), 0.55));
             bg.GradientStops.Add(new GradientStop(Color.FromRgb(15, 23, 42), 1.0));
+            bg.Freeze();
             root.Background = bg;
 
             Grid layout = new Grid();
@@ -353,7 +355,7 @@ namespace AIQuotaBar
             // Spec pills row
             WrapPanel specRow = new WrapPanel();
             specRow.Margin = new Thickness(0, 0, 0, 13);
-            AddSpecPill(specRow, L10n.T("~180 KB Single EXE", "~180 KB 单文件"), Color.FromRgb(16, 185, 129));
+            AddSpecPill(specRow, L10n.T("~198 KB Single EXE", "~198 KB 单文件"), Color.FromRgb(16, 185, 129));
             AddSpecPill(specRow, L10n.T("Zero Electron", "零 Electron"), Color.FromRgb(139, 92, 246));
             AddSpecPill(specRow, L10n.T("100% Local", "100% 纯本地"), Color.FromRgb(56, 189, 248));
             AddSpecPill(specRow, L10n.T("EN / 中文", "中英双语"), Color.FromRgb(251, 146, 60));

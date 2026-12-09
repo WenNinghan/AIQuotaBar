@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace AIQuotaBar
@@ -189,7 +191,7 @@ namespace AIQuotaBar
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 ser.MaxJsonLength = 32 * 1024 * 1024;
 
-                int limit = Math.Min(15, files.Count);
+                int limit = Math.Min(100, files.Count);
                 for (int i = 0; i < limit; i++)
                 {
                     FileInfo fi = files[i];
@@ -198,24 +200,30 @@ namespace AIQuotaBar
                     string planType = "";
                     long eventUnix = TimeFormatter.ToUnixSeconds(fi.LastWriteTimeUtc);
 
-                    string[] lines = ReadLinesShared(fi.FullName);
-                    if (TryParseLatestRateLimitsFromLines(lines, ser, out foundPrimary, out foundSecondary, out planType, ref eventUnix))
+                    try
                     {
-                        q.PrimaryWindow = foundPrimary;
-                        q.SecondaryWindow = foundSecondary;
-                        q.HasData = true;
-                        q.IsDetected = true;
-                        q.FetchedAtUnix = eventUnix > 0 ? eventUnix : TimeFormatter.ToUnixSeconds(fi.LastWriteTimeUtc);
-                        if (!string.IsNullOrEmpty(planType))
+                        if (TryParseLatestRateLimitsFromFile(fi.FullName, ser, out foundPrimary, out foundSecondary, out planType, ref eventUnix))
                         {
-                            q.PoolTag = FormatPlanTag(planType);
-                        }
+                            q.PrimaryWindow = foundPrimary;
+                            q.SecondaryWindow = foundSecondary;
+                            q.HasData = true;
+                            q.IsDetected = true;
+                            q.FetchedAtUnix = eventUnix > 0 ? eventUnix : TimeFormatter.ToUnixSeconds(fi.LastWriteTimeUtc);
+                            if (!string.IsNullOrEmpty(planType))
+                            {
+                                q.PoolTag = FormatPlanTag(planType);
+                            }
 
-                        long nowUnix = TimeFormatter.NowUnix();
-                        bool isExpired = foundPrimary != null && foundPrimary.HasResetTime && foundPrimary.ResetAtUnix <= nowUnix;
-                        q.IsCached = isExpired;
-                        q.StatusMessage = isExpired ? L10n.T("Past reset window", "会话已过重置点") : L10n.T("Live", "实时");
-                        return q;
+                            long nowUnix = TimeFormatter.NowUnix();
+                            bool isExpired = foundPrimary != null && foundPrimary.HasResetTime && foundPrimary.ResetAtUnix <= nowUnix;
+                            q.IsCached = isExpired;
+                            q.StatusMessage = isExpired ? L10n.T("Past reset window", "会话已过重置点") : L10n.T("Live", "实时");
+                            return q;
+                        }
+                    }
+                    catch
+                    {
+                        // Skip individual locked/corrupt file and continue scanning older sessions.
                     }
                 }
 
@@ -315,6 +323,95 @@ namespace AIQuotaBar
             }
         }
 
+        // Reverse chunk scanner: reads from EOF backwards with FileShare.ReadWrite so multi-MB
+        // active Codex JSONL files are scanned with O(tail) memory and zero write-lock contention.
+        internal static bool TryParseLatestRateLimitsFromFile(
+            string path,
+            JavaScriptSerializer ser,
+            out QuotaWindow primaryWin,
+            out QuotaWindow secondaryWin,
+            out string planType,
+            ref long eventUnix)
+        {
+            primaryWin = null;
+            secondaryWin = null;
+            planType = "";
+            if (ser == null)
+            {
+                ser = new JavaScriptSerializer();
+                ser.MaxJsonLength = 32 * 1024 * 1024;
+            }
+
+            const int chunkSize = 65536;
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                long pos = fs.Length;
+                if (pos <= 0) return false;
+
+                // Accumulate bytes in reverse chunks; split on '\n' so we never decode mid-UTF8-sequence.
+                byte[] carry = new byte[0];
+                byte[] buf = new byte[chunkSize];
+
+                while (pos > 0)
+                {
+                    int toRead = (int)Math.Min(chunkSize, pos);
+                    pos -= toRead;
+                    fs.Seek(pos, SeekOrigin.Begin);
+                    int read = 0;
+                    while (read < toRead)
+                    {
+                        int n = fs.Read(buf, read, toRead - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    if (read <= 0) break;
+
+                    byte[] combined = new byte[read + carry.Length];
+                    Buffer.BlockCopy(buf, 0, combined, 0, read);
+                    if (carry.Length > 0)
+                    {
+                        Buffer.BlockCopy(carry, 0, combined, read, carry.Length);
+                    }
+
+                    int lineEnd = combined.Length;
+                    for (int i = combined.Length - 1; i >= 0; i--)
+                    {
+                        if (combined[i] == (byte)'\n')
+                        {
+                            int lineStart = i + 1;
+                            int lineLen = lineEnd - lineStart;
+                            if (lineLen > 0)
+                            {
+                                string line = Encoding.UTF8.GetString(combined, lineStart, lineLen).TrimEnd('\r');
+                                if (TryParseRateLimitsLine(line, ser, out primaryWin, out secondaryWin, out planType, ref eventUnix))
+                                {
+                                    return true;
+                                }
+                            }
+                            lineEnd = i;
+                        }
+                    }
+
+                    carry = new byte[lineEnd];
+                    if (lineEnd > 0)
+                    {
+                        Buffer.BlockCopy(combined, 0, carry, 0, lineEnd);
+                    }
+                }
+
+                if (carry.Length > 0)
+                {
+                    string firstLine = Encoding.UTF8.GetString(carry, 0, carry.Length).TrimEnd('\r');
+                    if (firstLine.Length > 0 && firstLine[0] == '\uFEFF') firstLine = firstLine.Substring(1);
+                    if (TryParseRateLimitsLine(firstLine, ser, out primaryWin, out secondaryWin, out planType, ref eventUnix))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         internal static bool TryParseLatestRateLimitsFromLines(
             string[] lines,
             JavaScriptSerializer ser,
@@ -335,64 +432,81 @@ namespace AIQuotaBar
 
             for (int idx = lines.Length - 1; idx >= 0; idx--)
             {
-                string line = lines[idx];
-                if (string.IsNullOrEmpty(line) || line.IndexOf("\"rate_limits\"", StringComparison.Ordinal) < 0)
+                if (TryParseRateLimitsLine(lines[idx], ser, out primaryWin, out secondaryWin, out planType, ref eventUnix))
                 {
-                    continue;
+                    return true;
                 }
+            }
+            return false;
+        }
 
-                try
+        private static bool TryParseRateLimitsLine(
+            string line,
+            JavaScriptSerializer ser,
+            out QuotaWindow primaryWin,
+            out QuotaWindow secondaryWin,
+            out string planType,
+            ref long eventUnix)
+        {
+            primaryWin = null;
+            secondaryWin = null;
+            planType = "";
+            if (string.IsNullOrEmpty(line) || line.IndexOf("\"rate_limits\"", StringComparison.Ordinal) < 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                Dictionary<string, object> root = ser.DeserializeObject(line) as Dictionary<string, object>;
+                if (root == null) return false;
+
+                object tsObj;
+                if (root.TryGetValue("timestamp", out tsObj) && tsObj != null)
                 {
-                    Dictionary<string, object> root = ser.DeserializeObject(line) as Dictionary<string, object>;
-                    if (root == null) continue;
-
-                    object tsObj;
-                    if (root.TryGetValue("timestamp", out tsObj) && tsObj != null)
+                    DateTime parsedTs;
+                    if (DateTime.TryParse(tsObj.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsedTs))
                     {
-                        DateTime parsedTs;
-                        if (DateTime.TryParse(tsObj.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsedTs))
-                        {
-                            eventUnix = TimeFormatter.ToUnixSeconds(parsedTs);
-                        }
-                    }
-
-                    object payloadObj;
-                    if (!root.TryGetValue("payload", out payloadObj)) continue;
-                    Dictionary<string, object> payload = payloadObj as Dictionary<string, object>;
-                    if (payload == null) continue;
-
-                    object rlObj;
-                    if (!payload.TryGetValue("rate_limits", out rlObj)) continue;
-                    Dictionary<string, object> rl = rlObj as Dictionary<string, object>;
-                    if (rl == null) continue;
-
-                    object ptObj;
-                    if (rl.TryGetValue("plan_type", out ptObj) && ptObj != null)
-                    {
-                        planType = ptObj.ToString();
-                    }
-
-                    QuotaWindow pWin = ParseCodexWindow(GetDict(rl, "primary"));
-                    QuotaWindow sWin = ParseCodexWindow(GetDict(rl, "secondary"));
-                    if (pWin != null || sWin != null)
-                    {
-                        // Ensure 5h is primary when both exist
-                        if (pWin != null && sWin != null && pWin.WindowMinutes > sWin.WindowMinutes)
-                        {
-                            primaryWin = sWin;
-                            secondaryWin = pWin;
-                        }
-                        else
-                        {
-                            primaryWin = pWin != null ? pWin : sWin;
-                            secondaryWin = pWin != null ? sWin : null;
-                        }
-                        return true;
+                        eventUnix = TimeFormatter.ToUnixSeconds(parsedTs);
                     }
                 }
-                catch
+
+                object payloadObj;
+                if (!root.TryGetValue("payload", out payloadObj)) return false;
+                Dictionary<string, object> payload = payloadObj as Dictionary<string, object>;
+                if (payload == null) return false;
+
+                object rlObj;
+                if (!payload.TryGetValue("rate_limits", out rlObj)) return false;
+                Dictionary<string, object> rl = rlObj as Dictionary<string, object>;
+                if (rl == null) return false;
+
+                object ptObj;
+                if (rl.TryGetValue("plan_type", out ptObj) && ptObj != null)
                 {
+                    planType = ptObj.ToString();
                 }
+
+                QuotaWindow pWin = ParseCodexWindow(GetDict(rl, "primary"));
+                QuotaWindow sWin = ParseCodexWindow(GetDict(rl, "secondary"));
+                if (pWin != null || sWin != null)
+                {
+                    // Ensure 5h is primary when both exist
+                    if (pWin != null && sWin != null && pWin.WindowMinutes > sWin.WindowMinutes)
+                    {
+                        primaryWin = sWin;
+                        secondaryWin = pWin;
+                    }
+                    else
+                    {
+                        primaryWin = pWin != null ? pWin : sWin;
+                        secondaryWin = pWin != null ? sWin : null;
+                    }
+                    return true;
+                }
+            }
+            catch
+            {
             }
             return false;
         }
@@ -593,59 +707,19 @@ namespace AIQuotaBar
                 psi.EnvironmentVariables["TEMP"] = tmpDir;
                 psi.EnvironmentVariables["TMP"] = tmpDir;
 
-                StringBuilder stdoutSb = new StringBuilder();
-                StringBuilder stderrSb = new StringBuilder();
-                object outLock = new object();
-                object errLock = new object();
-                int exitCode = -1;
-
-                using (Process proc = new Process())
-                {
-                    proc.StartInfo = psi;
-                    proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    {
-                        if (e.Data != null)
-                        {
-                            lock (outLock) { stdoutSb.AppendLine(e.Data); }
-                        }
-                    };
-                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    {
-                        if (e.Data != null)
-                        {
-                            lock (errLock) { stderrSb.AppendLine(e.Data); }
-                        }
-                    };
-
-                    if (!proc.Start())
-                    {
-                        string startErr = L10n.T("Failed to launch agy", "启动 agy 失败");
-                        outGemini = UseFallback(fallbackGemini, outGemini, startErr);
-                        outClaude = UseFallback(fallbackClaude, outClaude, startErr);
-                        return;
-                    }
-
-                    // Async dual-stream reads prevent classic stdout/stderr pipe deadlocks.
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
-
-                    if (!proc.WaitForExit(25000))
-                    {
-                        try { proc.Kill(); } catch { }
-                        string timeoutErr = L10n.T("Query timed out (25s)", "查询超时");
-                        outGemini = UseFallback(fallbackGemini, outGemini, timeoutErr);
-                        outClaude = UseFallback(fallbackClaude, outClaude, timeoutErr);
-                        return;
-                    }
-                    // Parameterless WaitForExit guarantees async stdout/stderr events have drained.
-                    proc.WaitForExit();
-                    exitCode = proc.ExitCode;
-                }
-
+                int exitCode;
                 string stdoutText;
                 string stderrText;
-                lock (outLock) { stdoutText = stdoutSb.ToString(); }
-                lock (errLock) { stderrText = stderrSb.ToString(); }
+                bool timedOut;
+                if (!RunProcessWithTimeout(psi, 25000, out exitCode, out stdoutText, out stderrText, out timedOut))
+                {
+                    string errMsg = timedOut
+                        ? L10n.T("Query timed out (25s)", "查询超时")
+                        : L10n.T("Failed to launch agy", "启动 agy 失败");
+                    outGemini = UseFallback(fallbackGemini, outGemini, errMsg);
+                    outClaude = UseFallback(fallbackClaude, outClaude, errMsg);
+                    return;
+                }
 
                 if (exitCode != 0 || string.IsNullOrEmpty(stdoutText.Trim()))
                 {
@@ -684,6 +758,154 @@ namespace AIQuotaBar
             }
         }
 
+        private static readonly Regex RxWindowDur = new Regex(@"^\s*(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|week|weeks)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        internal static bool RunProcessWithTimeout(
+            ProcessStartInfo psi,
+            int timeoutMs,
+            out int exitCode,
+            out string stdoutText,
+            out string stderrText,
+            out bool timedOut)
+        {
+            exitCode = -1;
+            stdoutText = "";
+            stderrText = "";
+            timedOut = false;
+
+            StringBuilder stdoutSb = new StringBuilder();
+            StringBuilder stderrSb = new StringBuilder();
+            object outLock = new object();
+            object errLock = new object();
+
+            using (ManualResetEventSlim outDone = new ManualResetEventSlim(false))
+            using (ManualResetEventSlim errDone = new ManualResetEventSlim(false))
+            using (Process proc = new Process())
+            {
+                proc.StartInfo = psi;
+                proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data == null)
+                    {
+                        try { outDone.Set(); } catch { }
+                    }
+                    else
+                    {
+                        lock (outLock) { stdoutSb.AppendLine(e.Data); }
+                    }
+                };
+                proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data == null)
+                    {
+                        try { errDone.Set(); } catch { }
+                    }
+                    else
+                    {
+                        lock (errLock) { stderrSb.AppendLine(e.Data); }
+                    }
+                };
+
+                if (!proc.Start())
+                {
+                    return false;
+                }
+
+                // Begin async reads on both pipes BEFORE WaitForExit to prevent stdout/stderr deadlock.
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
+                if (!proc.WaitForExit(timeoutMs))
+                {
+                    timedOut = true;
+                    try { proc.Kill(); } catch { }
+                    try { proc.WaitForExit(1000); } catch { }
+                    lock (outLock) { stdoutText = stdoutSb.ToString(); }
+                    lock (errLock) { stderrText = stderrSb.ToString(); }
+                    return false;
+                }
+
+                // Bounded drain of async pipe callbacks (never hangs even if a grandchild inherited handles).
+                outDone.Wait(2000);
+                errDone.Wait(2000);
+                exitCode = proc.ExitCode;
+            }
+
+            lock (outLock) { stdoutText = stdoutSb.ToString(); }
+            lock (errLock) { stderrText = stderrSb.ToString(); }
+            return true;
+        }
+
+        private static Dictionary<string, object> ExtractUsageRootJson(string stdoutText, JavaScriptSerializer ser)
+        {
+            if (string.IsNullOrEmpty(stdoutText)) return null;
+            int len = stdoutText.Length;
+            for (int i = 0; i < len; i++)
+            {
+                if (stdoutText[i] != '{') continue;
+                int end = FindBalancedJsonObjectEnd(stdoutText, i);
+                if (end < i) continue;
+                string candidate = stdoutText.Substring(i, end - i + 1);
+                try
+                {
+                    Dictionary<string, object> obj = ser.DeserializeObject(candidate) as Dictionary<string, object>;
+                    if (obj != null && obj.ContainsKey("command"))
+                    {
+                        return obj;
+                    }
+                }
+                catch
+                {
+                }
+                i = end;
+            }
+            // Fallback: try first balanced JSON object even if schema differs
+            int first = stdoutText.IndexOf('{');
+            if (first >= 0)
+            {
+                int end = FindBalancedJsonObjectEnd(stdoutText, first);
+                if (end >= first)
+                {
+                    try
+                    {
+                        return ser.DeserializeObject(stdoutText.Substring(first, end - first + 1)) as Dictionary<string, object>;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static int FindBalancedJsonObjectEnd(string text, int start)
+        {
+            int depth = 0;
+            bool inStr = false;
+            bool esc = false;
+            for (int i = start; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (inStr)
+                {
+                    if (esc) esc = false;
+                    else if (c == '\\') esc = true;
+                    else if (c == '"') inStr = false;
+                }
+                else
+                {
+                    if (c == '"') inStr = true;
+                    else if (c == '{') depth++;
+                    else if (c == '}')
+                    {
+                        depth--;
+                        if (depth == 0) return i;
+                    }
+                }
+            }
+            return -1;
+        }
+
         internal static bool TryParseUsageJson(
             string stdoutText,
             out ProviderQuota outGemini,
@@ -700,17 +922,15 @@ namespace AIQuotaBar
                 return false;
             }
 
-            int jsonStart = stdoutText.IndexOf('{');
-            if (jsonStart < 0)
+            if (stdoutText.IndexOf('{') < 0)
             {
                 error = L10n.T("Non-JSON output from agy", "agy 输出非 JSON");
                 return false;
             }
 
-            string jsonStr = stdoutText.Substring(jsonStart);
             JavaScriptSerializer ser = new JavaScriptSerializer();
             ser.MaxJsonLength = 16 * 1024 * 1024;
-            Dictionary<string, object> root = ser.DeserializeObject(jsonStr) as Dictionary<string, object>;
+            Dictionary<string, object> root = ExtractUsageRootJson(stdoutText, ser);
             if (root == null)
             {
                 error = L10n.T("JSON parse failed", "JSON 解析失败");
@@ -733,6 +953,8 @@ namespace AIQuotaBar
             }
 
             long nowUnix = TimeFormatter.NowUnix();
+            QuotaWindow gem5h = null, gem7d = null;
+            QuotaWindow cl5h = null, cl7d = null;
             object[] groups = (object[])groupsObj;
             for (int i = 0; i < groups.Length; i++)
             {
@@ -747,14 +969,25 @@ namespace AIQuotaBar
 
                 if (lower.Contains("gemini"))
                 {
-                    ApplyWindows(outGemini, win5h, win7d, nowUnix);
+                    gem5h = PickTighterWindow(gem5h, win5h);
+                    gem7d = PickTighterWindow(gem7d, win7d);
                 }
-                else if (lower.Contains("claude"))
+                else if (lower.Contains("claude") || lower.Contains("gpt"))
                 {
-                    ApplyWindows(outClaude, win5h, win7d, nowUnix);
+                    cl5h = PickTighterWindow(cl5h, win5h);
+                    cl7d = PickTighterWindow(cl7d, win7d);
                 }
             }
+            ApplyWindows(outGemini, gem5h, gem7d, nowUnix);
+            ApplyWindows(outClaude, cl5h, cl7d, nowUnix);
             return true;
+        }
+
+        private static QuotaWindow PickTighterWindow(QuotaWindow existing, QuotaWindow candidate)
+        {
+            if (candidate == null) return existing;
+            if (existing == null) return candidate;
+            return candidate.RemainingPercent < existing.RemainingPercent ? candidate : existing;
         }
 
         private static void ApplyWindows(ProviderQuota target, QuotaWindow win5h, QuotaWindow win7d, long nowUnix)
@@ -767,6 +1000,26 @@ namespace AIQuotaBar
             target.IsCached = false;
             target.FetchedAtUnix = nowUnix;
             target.StatusMessage = L10n.T("Live", "实时");
+        }
+
+        internal static bool TryParseWindowMinutes(string windowStr, out int minutes)
+        {
+            minutes = 0;
+            if (string.IsNullOrEmpty(windowStr)) return false;
+            Match m = RxWindowDur.Match(windowStr);
+            if (!m.Success) return false;
+            int n;
+            if (!int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) || n <= 0)
+            {
+                return false;
+            }
+            string unit = m.Groups[2].Value.ToLowerInvariant();
+            if (unit.StartsWith("m")) minutes = n;
+            else if (unit.StartsWith("h")) minutes = n * 60;
+            else if (unit.StartsWith("d")) minutes = n * 1440;
+            else if (unit.StartsWith("w")) minutes = n * 10080;
+            else return false;
+            return minutes > 0;
         }
 
         private static void ParseGroupBuckets(Dictionary<string, object> grp, out QuotaWindow win5h, out QuotaWindow win7d)
@@ -784,7 +1037,7 @@ namespace AIQuotaBar
                 Dictionary<string, object> b = buckets[i] as Dictionary<string, object>;
                 if (b == null) continue;
 
-                string windowStr = GetString(b, "window").ToLowerInvariant();
+                string windowStr = GetString(b, "window").Trim().ToLowerInvariant();
                 double remFrac = 0.0;
                 if (!CodexProvider.TryGetDouble(b, "remaining_fraction", out remFrac))
                 {
@@ -803,29 +1056,38 @@ namespace AIQuotaBar
                     if (DateTime.TryParse(resetStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsedReset))
                     {
                         resetUnix = TimeFormatter.ToUnixSeconds(parsedReset);
-                        hasReset = true;
+                        hasReset = resetUnix > 0;
                     }
                 }
 
-                QuotaWindow w = new QuotaWindow();
-                w.RemainingPercent = remPct;
-                w.UsedPercent = 100.0 - remPct;
-                w.ResetAtUnix = resetUnix;
-                w.HasResetTime = hasReset;
-
-                if (windowStr == "5h" || windowStr.Contains("5"))
+                int parsedMins;
+                bool isShortWindow;
+                if (TryParseWindowMinutes(windowStr, out parsedMins))
                 {
-                    w.WindowMinutes = 300;
-                    w.Label = L10n.WindowLabel(300);
-                    w.ShortLabel = L10n.WindowShort(300);
-                    win5h = w;
+                    isShortWindow = parsedMins < 1440;
                 }
                 else
                 {
-                    w.WindowMinutes = 10080;
-                    w.Label = L10n.WindowLabel(10080);
-                    w.ShortLabel = L10n.WindowShort(10080);
-                    win7d = w;
+                    isShortWindow = (windowStr == "5h" || windowStr == "5hr" || windowStr == "5_hours" || windowStr == "5 hours");
+                    parsedMins = isShortWindow ? 300 : 10080;
+                }
+
+                QuotaWindow w = new QuotaWindow();
+                w.WindowMinutes = parsedMins;
+                w.RemainingPercent = remPct;
+                w.UsedPercent = 100.0 - remPct;
+                w.ResetAtUnix = hasReset ? resetUnix : 0;
+                w.HasResetTime = hasReset;
+                w.Label = L10n.WindowLabel(parsedMins);
+                w.ShortLabel = L10n.WindowShort(parsedMins);
+
+                if (isShortWindow)
+                {
+                    win5h = PickTighterWindow(win5h, w);
+                }
+                else
+                {
+                    win7d = PickTighterWindow(win7d, w);
                 }
             }
         }

@@ -5,7 +5,11 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$tmpDir = Join-Path $root '.tmp'
+if (-not [string]::IsNullOrWhiteSpace($env:TEMP) -and -not $env:TEMP.StartsWith('C:\', [StringComparison]::OrdinalIgnoreCase)) {
+    $tmpDir = $env:TEMP
+} else {
+    $tmpDir = Join-Path $root '.tmp'
+}
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 $env:TEMP = $tmpDir
 $env:TMP  = $tmpDir
@@ -13,7 +17,8 @@ $env:TMP  = $tmpDir
 $srcDir = Join-Path $root 'src'
 $outExe = if ([string]::IsNullOrWhiteSpace($OutPath)) { Join-Path $root 'AIQuotaBar.exe' } else { $OutPath }
 $manifest = Join-Path $root 'app.manifest'
-$fw = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$sysRoot = if ([string]::IsNullOrWhiteSpace($env:SystemRoot)) { 'C:\Windows' } else { $env:SystemRoot }
+$fw = Join-Path $sysRoot 'Microsoft.NET\Framework64\v4.0.30319'
 $csc = Join-Path $fw 'csc.exe'
 
 if (-not (Test-Path $csc)) {
@@ -38,6 +43,7 @@ $sources = Get-ChildItem -Path $srcDir -Filter '*.cs' | Sort-Object Name | ForEa
 
 $argsList = @(
     '/nologo',
+    '/warn:4',
     '/target:winexe',
     '/optimize+',
     '/platform:x64',
@@ -56,5 +62,6 @@ $argsList += $sources
 if ($LASTEXITCODE -ne 0) {
     throw "csc.exe failed with exit code $LASTEXITCODE"
 }
-$sizeKb = [Math]::Round((Get-Item $outExe).Length / 1024.0, 1)
-Write-Host "Build succeeded: $outExe ($sizeKb KB)"
+$item = Get-Item $outExe
+$sizeKb = [Math]::Round($item.Length / 1024.0, 1)
+Write-Host "Build succeeded: $outExe ($($item.Length) bytes / $sizeKb KB)"

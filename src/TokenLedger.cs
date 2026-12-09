@@ -54,18 +54,20 @@ namespace AIQuotaBar
             cfg.Rules.Add(new ModelPriceRule("sonnet", 3.00, 0.30, 15.00));
             cfg.Rules.Add(new ModelPriceRule("haiku", 1.00, 0.10, 5.00));
             cfg.Rules.Add(new ModelPriceRule("claude", 3.00, 0.30, 15.00));
-            // Google Gemini public models
-            cfg.Rules.Add(new ModelPriceRule("gemini-2.5-pro", 2.00, 0.20, 12.00));
-            cfg.Rules.Add(new ModelPriceRule("pro", 2.00, 0.20, 12.00));
-            cfg.Rules.Add(new ModelPriceRule("flash", 0.50, 0.05, 3.00));
-            cfg.Rules.Add(new ModelPriceRule("gemini", 1.25, 0.125, 8.00));
-            // OpenAI Codex / GPT public models
+            // OpenAI Codex / GPT / o-series public models (MUST precede generic Gemini "pro" rule)
+            cfg.Rules.Add(new ModelPriceRule("gpt-5-pro", 15.00, 1.50, 120.00));
+            cfg.Rules.Add(new ModelPriceRule("o3-pro", 20.00, 5.00, 80.00));
             cfg.Rules.Add(new ModelPriceRule("gpt-5", 2.50, 0.25, 15.00));
             cfg.Rules.Add(new ModelPriceRule("gpt-4", 2.50, 0.25, 10.00));
             cfg.Rules.Add(new ModelPriceRule("o3", 2.00, 0.50, 8.00));
             cfg.Rules.Add(new ModelPriceRule("o4", 1.10, 0.275, 4.40));
             cfg.Rules.Add(new ModelPriceRule("codex", 2.50, 0.25, 15.00));
             cfg.Rules.Add(new ModelPriceRule("gpt", 2.50, 0.25, 15.00));
+            // Google Gemini public models
+            cfg.Rules.Add(new ModelPriceRule("gemini-2.5-pro", 2.00, 0.20, 12.00));
+            cfg.Rules.Add(new ModelPriceRule("pro", 2.00, 0.20, 12.00));
+            cfg.Rules.Add(new ModelPriceRule("flash", 0.50, 0.05, 3.00));
+            cfg.Rules.Add(new ModelPriceRule("gemini", 1.25, 0.125, 8.00));
             // Fallback
             cfg.Rules.Add(new ModelPriceRule("*", 2.00, 0.20, 10.00));
             return cfg;
@@ -112,27 +114,37 @@ namespace AIQuotaBar
 
         public static PricingConfig LoadOrCreate()
         {
+            return LoadOrCreateFromPath(PricingFilePath);
+        }
+
+        internal static PricingConfig LoadOrCreateFromPath(string path)
+        {
             try
             {
-                Directory.CreateDirectory(CacheStore.DataDir);
-                if (File.Exists(PricingFilePath))
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (File.Exists(path))
                 {
-                    string json = File.ReadAllText(PricingFilePath, Encoding.UTF8);
+                    string json = File.ReadAllText(path, Encoding.UTF8);
                     JavaScriptSerializer ser = new JavaScriptSerializer();
                     PricingConfig loaded = ser.Deserialize<PricingConfig>(json);
                     if (loaded != null && loaded.Rules != null && loaded.Rules.Count > 0)
                     {
-                        if (loaded.CodexMonthlyPlanUsd <= 0.0 && json.IndexOf("CodexMonthlyPlanUsd", StringComparison.OrdinalIgnoreCase) < 0)
+                        bool missingCodex = json.IndexOf("\"CodexMonthlyPlanUsd\"", StringComparison.OrdinalIgnoreCase) < 0;
+                        bool missingAgy = json.IndexOf("\"AntigravityMonthlyPlanUsd\"", StringComparison.OrdinalIgnoreCase) < 0;
+                        bool missingCc = json.IndexOf("\"ClaudeCodeMonthlyPlanUsd\"", StringComparison.OrdinalIgnoreCase) < 0;
+                        if (missingCodex || missingAgy || missingCc)
                         {
-                            loaded.CodexMonthlyPlanUsd = 200.0;
-                            loaded.AntigravityMonthlyPlanUsd = 20.0;
-                            SaveFormatted(loaded);
+                            if (missingCodex) loaded.CodexMonthlyPlanUsd = 200.0;
+                            if (missingAgy) loaded.AntigravityMonthlyPlanUsd = 20.0;
+                            if (missingCc) loaded.ClaudeCodeMonthlyPlanUsd = 0.0;
+                            SaveFormatted(loaded, path);
                         }
                         return loaded;
                     }
                 }
                 PricingConfig def = CreateDefault();
-                SaveFormatted(def);
+                SaveFormatted(def, path);
                 return def;
             }
             catch
@@ -141,11 +153,15 @@ namespace AIQuotaBar
             }
         }
 
-        private static void SaveFormatted(PricingConfig cfg)
+        internal static void SaveFormatted(PricingConfig cfg, string path)
         {
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            string noteVal = string.IsNullOrEmpty(cfg.Note)
+                ? "USD per 1M tokens & monthly subscription fees for 30-day ROI calculation."
+                : cfg.Note;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("{");
-            sb.AppendLine("  \"Note\": \"USD per 1M tokens & monthly subscription fees for 30-day ROI calculation.\",");
+            sb.Append("  \"Note\": ").Append(ser.Serialize(noteVal)).AppendLine(",");
             sb.AppendFormat(CultureInfo.InvariantCulture, "  \"CodexMonthlyPlanUsd\": {0:0.##},\r\n", cfg.CodexMonthlyPlanUsd);
             sb.AppendFormat(CultureInfo.InvariantCulture, "  \"AntigravityMonthlyPlanUsd\": {0:0.##},\r\n", cfg.AntigravityMonthlyPlanUsd);
             sb.AppendFormat(CultureInfo.InvariantCulture, "  \"ClaudeCodeMonthlyPlanUsd\": {0:0.##},\r\n", cfg.ClaudeCodeMonthlyPlanUsd);
@@ -153,16 +169,18 @@ namespace AIQuotaBar
             for (int i = 0; i < cfg.Rules.Count; i++)
             {
                 ModelPriceRule r = cfg.Rules[i];
+                if (r == null) continue;
+                string patJson = ser.Serialize(r.Pattern ?? "");
                 sb.AppendFormat(
                     CultureInfo.InvariantCulture,
-                    "    {{ \"Pattern\": \"{0}\", \"InputPerM\": {1:0.###}, \"CacheReadPerM\": {2:0.###}, \"OutputPerM\": {3:0.###} }}{4}",
-                    r.Pattern, r.InputPerM, r.CacheReadPerM, r.OutputPerM,
+                    "    {{ \"Pattern\": {0}, \"InputPerM\": {1:0.###}, \"CacheReadPerM\": {2:0.###}, \"OutputPerM\": {3:0.###} }}{4}",
+                    patJson, r.InputPerM, r.CacheReadPerM, r.OutputPerM,
                     (i < cfg.Rules.Count - 1) ? "," : "");
                 sb.AppendLine();
             }
             sb.AppendLine("  ]");
             sb.AppendLine("}");
-            File.WriteAllText(PricingFilePath, sb.ToString(), new UTF8Encoding(false));
+            CacheStore.WriteTextAtomic(path, sb.ToString());
         }
     }
 
@@ -263,6 +281,8 @@ namespace AIQuotaBar
     {
         public long Rolling30dTokens { get; set; }
         public double Rolling30dCostUsd { get; set; }
+        public double Subscription30dCostUsd { get; set; }
+        public double PaygApi30dCostUsd { get; set; }
         public double MonthlyPlanTotalUsd { get; set; }
         public double RoiMultiplier { get; set; }
         public List<DailySpendPoint> Daily7d { get; set; }
@@ -422,19 +442,66 @@ namespace AIQuotaBar
             public long ObservedResetUnix;
         }
 
-        private class CachedFileData
+        internal class CachedFileData
         {
             public long LastWriteTicks;
             public long FileLength;
+            public long LastAccessedTicks;
             public string Title;
             public List<TurnEntry> Turns;
         }
 
+        private struct CycleSample
+        {
+            public long UnixSec;
+            public double Pct;
+            public double CostUsd;
+        }
+
         private class CycleBucket
         {
-            public double MinPct = 999.0;
-            public double MaxPct = -1.0;
-            public double CostUsd = 0.0;
+            public List<CycleSample> Samples = new List<CycleSample>();
+
+            public void Add(long unixSec, double pct, double costUsd)
+            {
+                Samples.Add(new CycleSample { UnixSec = unixSec, Pct = pct, CostUsd = costUsd });
+            }
+
+            // Computes delta% and cost strictly EXCLUDING the fencepost turn that established MinPct.
+            public void ComputeDelta(out double minPct, out double maxPct, out double deltaPct, out double deltaCostUsd)
+            {
+                minPct = 999.0;
+                maxPct = -1.0;
+                deltaPct = 0.0;
+                deltaCostUsd = 0.0;
+                if (Samples.Count == 0) return;
+
+                Samples.Sort(delegate(CycleSample a, CycleSample b)
+                {
+                    int cmp = a.UnixSec.CompareTo(b.UnixSec);
+                    return cmp != 0 ? cmp : a.Pct.CompareTo(b.Pct);
+                });
+
+                int minIdx = 0;
+                for (int i = 0; i < Samples.Count; i++)
+                {
+                    if (Samples[i].Pct < minPct)
+                    {
+                        minPct = Samples[i].Pct;
+                        minIdx = i;
+                    }
+                    if (Samples[i].Pct > maxPct)
+                    {
+                        maxPct = Samples[i].Pct;
+                    }
+                }
+                deltaPct = (maxPct >= minPct && minPct < 900.0) ? (maxPct - minPct) : 0.0;
+                // Exclude the baseline fencepost sample at minIdx (and any earlier samples) from delta cost.
+                for (int i = minIdx + 1; i < Samples.Count; i++)
+                {
+                    deltaCostUsd += Samples[i].CostUsd;
+                }
+            }
         }
 
         private const int MaxCacheEntries = 512;
@@ -442,11 +509,6 @@ namespace AIQuotaBar
         private static readonly Dictionary<string, CachedFileData> FileCache =
             new Dictionary<string, CachedFileData>(StringComparer.OrdinalIgnoreCase);
 
-        private static readonly Regex RxCreatedAt = new Regex("\"created_at\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.Compiled);
-        private static readonly Regex RxModel = new Regex("\"model\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.Compiled);
-        private static readonly Regex RxInTok = new Regex("\"input_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
-        private static readonly Regex RxCacheRead = new Regex("\"cache_read_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
-        private static readonly Regex RxOutTok = new Regex("\"output_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
         private static readonly Regex RxUuid = new Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", RegexOptions.Compiled);
 
         private class FamilyAccumulator
@@ -457,14 +519,61 @@ namespace AIQuotaBar
 
         private static void PutFileCache(string key, CachedFileData data)
         {
+            data.LastAccessedTicks = DateTime.UtcNow.Ticks;
             lock (CacheLock)
             {
                 if (FileCache.Count >= MaxCacheEntries && !FileCache.ContainsKey(key))
                 {
-                    FileCache.Clear();
+                    // Evict oldest 25% least-recently-used entries instead of flushing everything.
+                    List<KeyValuePair<string, long>> order = new List<KeyValuePair<string, long>>(FileCache.Count);
+                    foreach (KeyValuePair<string, CachedFileData> kv in FileCache)
+                    {
+                        order.Add(new KeyValuePair<string, long>(kv.Key, kv.Value.LastAccessedTicks));
+                    }
+                    order.Sort(delegate(KeyValuePair<string, long> a, KeyValuePair<string, long> b)
+                    {
+                        return a.Value.CompareTo(b.Value);
+                    });
+                    int evictCount = Math.Max(1, order.Count / 4);
+                    for (int i = 0; i < evictCount; i++)
+                    {
+                        FileCache.Remove(order[i].Key);
+                    }
                 }
                 FileCache[key] = data;
             }
+        }
+
+        internal static void EvictStaleCacheEntries(DateTime cutoffUtc, HashSet<string> activePaths)
+        {
+            long cutoffTicks = cutoffUtc.Ticks;
+            lock (CacheLock)
+            {
+                if (FileCache.Count == 0) return;
+                List<string> stale = new List<string>();
+                foreach (KeyValuePair<string, CachedFileData> kv in FileCache)
+                {
+                    if (kv.Value.LastWriteTicks < cutoffTicks ||
+                        (activePaths != null && !activePaths.Contains(kv.Key) && !File.Exists(kv.Key)))
+                    {
+                        stale.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < stale.Count; i++)
+                {
+                    FileCache.Remove(stale[i]);
+                }
+            }
+        }
+
+        internal static int GetFileCacheCount()
+        {
+            lock (CacheLock) { return FileCache.Count; }
+        }
+
+        internal static void ClearFileCacheForTests()
+        {
+            lock (CacheLock) { FileCache.Clear(); }
         }
 
         public static void EnrichSnapshot(
@@ -506,17 +615,23 @@ namespace AIQuotaBar
                 ChannelBreakdown chExtra = MakeChannel("other", L10n.T("Other Tools", "其他工具"), L10n.T("CC-Switch", "CC-Switch 补齐"), "#64748B");
 
                 Dictionary<string, FamilyAccumulator> families = InitFamilyMap();
+                HashSet<string> activeCachePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> nativeClaudeFingerprints = new HashSet<string>(StringComparer.Ordinal);
 
-                // 1. Codex
-                if (enableCodex && snap.Codex != null && (snap.Codex.HasData || snap.Codex.IsDetected))
+                // 1. Codex (decoupled from snap.Codex.HasData so 30d/7d/Top3 ledger always populates)
+                if (enableCodex && snap.Codex != null)
                 {
                     snap.Codex.UsageStats = ScanCodex(
                         configuredCodexHome, snap.Codex, pricing, now,
                         rolling30dStart, rolling7dStart, day0Local,
-                        daily7d, allBurners, chCodex, families, ref monthTokens, ref monthCost);
+                        daily7d, allBurners, chCodex, families, activeCachePaths, ref monthTokens, ref monthCost);
+                    if (chCodex.Tokens30d > 0 || chCodex.TurnCount30d > 0)
+                    {
+                        snap.Codex.IsDetected = true;
+                    }
                 }
 
-                // 2. Antigravity (Gemini + Claude pools)
+                // 2. Antigravity (Gemini + Claude/GPT pools)
                 if (enableAntigravity)
                 {
                     ProviderUsageStats gemStats;
@@ -524,7 +639,7 @@ namespace AIQuotaBar
                     ScanAntigravity(
                         snap.Antigravity, snap.Claude, pricing, now,
                         rolling30dStart, rolling7dStart, day0Local,
-                        daily7d, allBurners, chAgyGem, chAgyClaude, families, ref monthTokens, ref monthCost,
+                        daily7d, allBurners, chAgyGem, chAgyClaude, families, activeCachePaths, ref monthTokens, ref monthCost,
                         out gemStats, out claudeStats);
                     if (snap.Antigravity != null) snap.Antigravity.UsageStats = gemStats;
                     if (snap.Claude != null) snap.Claude.UsageStats = claudeStats;
@@ -536,7 +651,7 @@ namespace AIQuotaBar
                     ProviderUsageStats ccStats = ScanClaudeCode(
                         configuredClaudeDir, pricing, now,
                         rolling30dStart, rolling7dStart, day0Local,
-                        daily7d, allBurners, chClaudeCode, families, ref monthTokens, ref monthCost);
+                        daily7d, allBurners, chClaudeCode, families, activeCachePaths, nativeClaudeFingerprints, ref monthTokens, ref monthCost);
                     if (snap.ClaudeCode != null)
                     {
                         snap.ClaudeCode.UsageStats = ccStats;
@@ -551,15 +666,18 @@ namespace AIQuotaBar
                     }
                 }
 
-                // 4. Read-only CC-Switch extra channels (de-duplicated against Codex / Antigravity / native Claude Code)
+                // 4. Read-only CC-Switch extra channels (granular fingerprint de-dup against native Claude Code)
                 if (enableCcSwitch)
                 {
-                    bool hasNativeClaudeCode = chClaudeCode.TurnCount30d > 0;
                     ScanCcSwitchExtras(
                         rolling30dStart, rolling7dStart, now, day0Local,
-                        hasNativeClaudeCode, daily7d, chClaudeCode, chExtra, families,
+                        pricing, nativeClaudeFingerprints, daily7d, chClaudeCode, chExtra, families,
                         ref monthTokens, ref monthCost);
                 }
+
+                // Evict stale or deleted entries from FileCache so memory stays bounded during multi-week runs.
+                DateTime evictCutoffUtc = TimeFormatter.FromUnixSecondsLocal(rolling30dStart - 86400L).ToUniversalTime();
+                EvictStaleCacheEntries(evictCutoffUtc, activeCachePaths);
 
                 // Top 3 Burners across all native tools
                 allBurners.Sort(delegate(SessionBurner a, SessionBurner b)
@@ -609,29 +727,35 @@ namespace AIQuotaBar
                     return b.CostUsd30d.CompareTo(a.CostUsd30d);
                 });
 
-                // Smart ROI plan denominator: only include monthly plan fees for active/detected providers.
-                double activePlanTotal = 0.0;
-                if (chCodex.Tokens30d > 0 || (snap.Codex != null && snap.Codex.HasData))
-                {
-                    activePlanTotal += pricing.CodexMonthlyPlanUsd;
-                }
-                if (chAgyGem.Tokens30d > 0 || chAgyClaude.Tokens30d > 0 || (snap.Antigravity != null && snap.Antigravity.HasData))
-                {
-                    activePlanTotal += pricing.AntigravityMonthlyPlanUsd;
-                }
-                if (chClaudeCode.Tokens30d > 0 && pricing.ClaudeCodeMonthlyPlanUsd > 0.0)
-                {
-                    activePlanTotal += pricing.ClaudeCodeMonthlyPlanUsd;
-                }
-                double planTotal = activePlanTotal > 0.0
-                    ? activePlanTotal
-                    : Math.Max(1.0, pricing.CodexMonthlyPlanUsd + pricing.AntigravityMonthlyPlanUsd + pricing.ClaudeCodeMonthlyPlanUsd);
+                // Subscription ROI: ONLY include subscription-plan pools in numerator & denominator;
+                // exclude pay-as-you-go API channels (Claude Code when plan == 0, CC-Switch extra tools).
+                bool codexActive = chCodex.Tokens30d > 0 || (snap.Codex != null && snap.Codex.HasData);
+                bool agyActive = chAgyGem.Tokens30d > 0 || chAgyClaude.Tokens30d > 0 || (snap.Antigravity != null && snap.Antigravity.HasData);
+                double subValue30d;
+                double payg30d;
+                double planTotal;
+                double roiMult;
+                ComputeSubscriptionRoi(
+                    chCodex.CostUsd30d,
+                    chAgyGem.CostUsd30d,
+                    chAgyClaude.CostUsd30d,
+                    chClaudeCode.CostUsd30d,
+                    chExtra.CostUsd30d,
+                    pricing,
+                    codexActive,
+                    agyActive,
+                    out subValue30d,
+                    out payg30d,
+                    out planTotal,
+                    out roiMult);
 
                 GlobalAnalytics ga = new GlobalAnalytics();
                 ga.Rolling30dTokens = monthTokens;
                 ga.Rolling30dCostUsd = monthCost;
+                ga.Subscription30dCostUsd = subValue30d;
+                ga.PaygApi30dCostUsd = payg30d;
                 ga.MonthlyPlanTotalUsd = planTotal;
-                ga.RoiMultiplier = monthCost / planTotal;
+                ga.RoiMultiplier = roiMult;
                 ga.Daily7d = daily7d;
                 ga.TopBurners7d = top3;
                 ga.Channels = channels;
@@ -643,6 +767,61 @@ namespace AIQuotaBar
             catch
             {
             }
+        }
+
+        internal static void ComputeSubscriptionRoi(
+            double codex30d,
+            double agyGem30d,
+            double agyClaude30d,
+            double claudeCode30d,
+            double extra30d,
+            PricingConfig pricing,
+            bool codexActive,
+            bool agyActive,
+            out double subscriptionValue30d,
+            out double paygApiCost30d,
+            out double planTotalUsd,
+            out double roiMultiplier)
+        {
+            if (pricing == null) pricing = PricingConfig.CreateDefault();
+            subscriptionValue30d = 0.0;
+            paygApiCost30d = extra30d;
+            double activePlan = 0.0;
+
+            if (pricing.CodexMonthlyPlanUsd > 0.0)
+            {
+                subscriptionValue30d += codex30d;
+                if (codexActive || codex30d > 0.0) activePlan += pricing.CodexMonthlyPlanUsd;
+            }
+            else
+            {
+                paygApiCost30d += codex30d;
+            }
+
+            if (pricing.AntigravityMonthlyPlanUsd > 0.0)
+            {
+                subscriptionValue30d += agyGem30d + agyClaude30d;
+                if (agyActive || agyGem30d > 0.0 || agyClaude30d > 0.0) activePlan += pricing.AntigravityMonthlyPlanUsd;
+            }
+            else
+            {
+                paygApiCost30d += agyGem30d + agyClaude30d;
+            }
+
+            // Claude Code is pay-as-you-go API by default unless user sets ClaudeCodeMonthlyPlanUsd > 0.
+            if (pricing.ClaudeCodeMonthlyPlanUsd > 0.0)
+            {
+                subscriptionValue30d += claudeCode30d;
+                if (claudeCode30d > 0.0) activePlan += pricing.ClaudeCodeMonthlyPlanUsd;
+            }
+            else
+            {
+                paygApiCost30d += claudeCode30d;
+            }
+
+            double configuredSum = pricing.CodexMonthlyPlanUsd + pricing.AntigravityMonthlyPlanUsd + pricing.ClaudeCodeMonthlyPlanUsd;
+            planTotalUsd = activePlan > 0.0 ? activePlan : (configuredSum > 0.0 ? configuredSum : 0.0);
+            roiMultiplier = planTotalUsd > 0.0 ? (subscriptionValue30d / planTotalUsd) : 0.0;
         }
 
         public static string FormatRedactedTitle(string providerId, int rank)
@@ -672,7 +851,7 @@ namespace AIQuotaBar
             map["gemini"] = MakeFam("gemini", L10n.T("Gemini Family", "Gemini 家族"), "antigravity", "#7C3AED");
             map["gpt"] = MakeFam("gpt", L10n.T("GPT / Codex Family", "GPT / Codex 家族"), "codex", "#10A37F");
             map["claude"] = MakeFam("claude", L10n.T("Claude Family", "Claude 家族"), "claude", "#D97757");
-            map["other"] = MakeFam("other", L10n.T("Other Models", "其他模型"), "antigravity", "#64748B");
+            map["other"] = MakeFam("other", L10n.T("Other Models", "其他模型"), "other", "#64748B");
             return map;
         }
 
@@ -828,6 +1007,7 @@ namespace AIQuotaBar
             List<SessionBurner> allBurners,
             ChannelBreakdown chCodex,
             Dictionary<string, FamilyAccumulator> families,
+            HashSet<string> activeCachePaths,
             ref long monthTokens,
             ref double monthCost)
         {
@@ -840,15 +1020,20 @@ namespace AIQuotaBar
                 : null;
 
             long start7 = ComputeWindowStart(w7, 7L * 86400L, nowUnix);
+            long end7 = (w7 != null && w7.HasResetTime && w7.ResetAtUnix > 0 && w7.ResetAtUnix < nowUnix)
+                ? w7.ResetAtUnix
+                : (nowUnix + 60);
             long start5 = w5 != null ? ComputeWindowStart(w5, 5L * 3600L, nowUnix) : 0L;
+            long end5 = (w5 != null && w5.HasResetTime && w5.ResetAtUnix > 0 && w5.ResetAtUnix < nowUnix)
+                ? w5.ResetAtUnix
+                : (nowUnix + 60);
             DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(rolling30dStart - 3600L).ToUniversalTime();
 
             WindowUsageStats s7 = new WindowUsageStats();
             WindowUsageStats s5 = w5 != null ? new WindowUsageStats() : null;
 
             Dictionary<long, CycleBucket> cycleBuckets = new Dictionary<long, CycleBucket>();
-            double curMinPct = 999.0;
-            double curMaxPct = -1.0;
+            CycleBucket curBucket = new CycleBucket();
 
             Dictionary<string, string> titles = LoadCodexTitles(configuredCodexHome);
             List<string> dirs = CodexProvider.GetCandidateSessionDirs(configuredCodexHome);
@@ -862,6 +1047,7 @@ namespace AIQuotaBar
 
             for (int i = 0; i < files.Count; i++)
             {
+                if (activeCachePaths != null) activeCachePaths.Add(files[i].FullName);
                 CachedFileData cfd = GetOrParseCodexFile(files[i]);
                 List<TurnEntry> turns = cfd.Turns;
                 long sess7dTokens = 0L;
@@ -889,9 +1075,7 @@ namespace AIQuotaBar
                             cb = new CycleBucket();
                             cycleBuckets[key] = cb;
                         }
-                        if (e.ObservedUsedPct < cb.MinPct) cb.MinPct = e.ObservedUsedPct;
-                        if (e.ObservedUsedPct > cb.MaxPct) cb.MaxPct = e.ObservedUsedPct;
-                        cb.CostUsd += cost;
+                        cb.Add(e.UnixSec, e.ObservedUsedPct, cost);
                     }
 
                     if (e.UnixSec >= rolling7dStart)
@@ -903,16 +1087,15 @@ namespace AIQuotaBar
                         if (ctx > sessMaxCtx) sessMaxCtx = ctx;
                     }
 
-                    if (e.UnixSec >= start7)
+                    if (e.UnixSec >= start7 && e.UnixSec <= end7)
                     {
                         Accumulate(s7, e, cost);
                         if (e.ObservedUsedPct >= 0.0)
                         {
-                            if (e.ObservedUsedPct < curMinPct) curMinPct = e.ObservedUsedPct;
-                            if (e.ObservedUsedPct > curMaxPct) curMaxPct = e.ObservedUsedPct;
+                            curBucket.Add(e.UnixSec, e.ObservedUsedPct, cost);
                         }
                     }
-                    if (s5 != null && e.UnixSec >= start5)
+                    if (s5 != null && e.UnixSec >= start5 && e.UnixSec <= end5)
                     {
                         Accumulate(s5, e, cost);
                     }
@@ -937,8 +1120,19 @@ namespace AIQuotaBar
             s7.TotalTokens = s7.UncachedInputTokens + s7.CacheReadTokens + s7.CacheWriteTokens + s7.OutputTokens;
             s7.UsedPercent = used7;
 
-            double curDelta = (curMaxPct >= curMinPct && curMinPct < 900.0) ? (curMaxPct - curMinPct) : 0.0;
-            if (curMinPct <= 2.0 && used7 >= 5.0 && s7.EquivalentCostUsd > 0.01)
+            double curMinPct, curMaxPct, curDelta, curDeltaCost;
+            curBucket.ComputeDelta(out curMinPct, out curMaxPct, out curDelta, out curDeltaCost);
+
+            // If we have local delta samples and off-machine usage caused used7 >> curDelta, prefer local delta calibration.
+            if (curMinPct <= 2.0 && curDelta >= 5.0 && (used7 - curDelta) > 5.0 && curDeltaCost > 0.01)
+            {
+                s7.EstimatedCapUsd = curDeltaCost / (curDelta / 100.0);
+                s7.HasEstimate = true;
+                s7.EstimateNote = L10n.IsZh
+                    ? string.Format(CultureInfo.InvariantCulture, "按本机增量 +{0:0.#}% 推算", curDelta)
+                    : string.Format(CultureInfo.InvariantCulture, "Calibrated on +{0:0.#}% local delta", curDelta);
+            }
+            else if (curMinPct <= 2.0 && used7 >= 5.0 && s7.EquivalentCostUsd > 0.01)
             {
                 s7.EstimatedCapUsd = s7.EquivalentCostUsd / (used7 / 100.0);
                 s7.HasEstimate = true;
@@ -946,9 +1140,9 @@ namespace AIQuotaBar
                     ? string.Format(CultureInfo.InvariantCulture, "按本周期已用 {0:0.#}% 推算", used7)
                     : string.Format(CultureInfo.InvariantCulture, "Est. from {0:0.#}% cycle burn", used7);
             }
-            else if (curDelta >= 5.0 && s7.EquivalentCostUsd > 0.01)
+            else if (curDelta >= 5.0 && curDeltaCost > 0.01)
             {
-                s7.EstimatedCapUsd = s7.EquivalentCostUsd / (curDelta / 100.0);
+                s7.EstimatedCapUsd = curDeltaCost / (curDelta / 100.0);
                 s7.HasEstimate = true;
                 s7.EstimateNote = L10n.IsZh
                     ? string.Format(CultureInfo.InvariantCulture, "按本机增量 +{0:0.#}% 推算", curDelta)
@@ -960,12 +1154,12 @@ namespace AIQuotaBar
                 double sumCost = 0.0;
                 foreach (KeyValuePair<long, CycleBucket> kv in cycleBuckets)
                 {
-                    CycleBucket cb = kv.Value;
-                    double dp = (cb.MaxPct >= cb.MinPct && cb.MinPct < 900.0) ? (cb.MaxPct - cb.MinPct) : 0.0;
-                    if (dp >= 5.0 && cb.CostUsd > 0.05)
+                    double bMin, bMax, dp, dc;
+                    kv.Value.ComputeDelta(out bMin, out bMax, out dp, out dc);
+                    if (dp >= 5.0 && dc > 0.05)
                     {
                         sumDelta += dp;
-                        sumCost += cb.CostUsd;
+                        sumCost += dc;
                     }
                 }
                 if (sumDelta >= 5.0 && sumCost > 0.05)
@@ -1029,6 +1223,7 @@ namespace AIQuotaBar
             ChannelBreakdown chAgyGem,
             ChannelBreakdown chAgyClaude,
             Dictionary<string, FamilyAccumulator> families,
+            HashSet<string> activeCachePaths,
             ref long monthTokens,
             ref double monthCost,
             out ProviderUsageStats outGemini,
@@ -1043,9 +1238,13 @@ namespace AIQuotaBar
             QuotaWindow c7w = (claude != null) ? claude.SecondaryWindow : null;
 
             long g7Start = ComputeWindowStart(g7w, 7L * 86400L, nowUnix);
+            long g7End = (g7w != null && g7w.HasResetTime && g7w.ResetAtUnix > 0 && g7w.ResetAtUnix < nowUnix) ? g7w.ResetAtUnix : (nowUnix + 60);
             long g5Start = ComputeWindowStart(g5w, 5L * 3600L, nowUnix);
+            long g5End = (g5w != null && g5w.HasResetTime && g5w.ResetAtUnix > 0 && g5w.ResetAtUnix < nowUnix) ? g5w.ResetAtUnix : (nowUnix + 60);
             long c7Start = ComputeWindowStart(c7w, 7L * 86400L, nowUnix);
+            long c7End = (c7w != null && c7w.HasResetTime && c7w.ResetAtUnix > 0 && c7w.ResetAtUnix < nowUnix) ? c7w.ResetAtUnix : (nowUnix + 60);
             long c5Start = ComputeWindowStart(c5w, 5L * 3600L, nowUnix);
+            long c5End = (c5w != null && c5w.HasResetTime && c5w.ResetAtUnix > 0 && c5w.ResetAtUnix < nowUnix) ? c5w.ResetAtUnix : (nowUnix + 60);
 
             long earliest = Math.Min(rolling30dStart, Math.Min(g7Start, c7Start));
             DateTime cutoffUtc = TimeFormatter.FromUnixSecondsLocal(earliest - 3600L).ToUniversalTime();
@@ -1074,12 +1273,14 @@ namespace AIQuotaBar
                 for (int d = 0; d < convDirs.Length; d++)
                 {
                     DirectoryInfo cd = convDirs[d];
-                    if (cd.LastWriteTimeUtc < cutoffUtc) continue;
+                    // Do NOT prune by grandparent directory LastWriteTimeUtc: NTFS does not update
+                    // grandparent mtime when a deeply nested transcript.jsonl file is appended.
                     string trPath = Path.Combine(cd.FullName, @".system_generated\logs\transcript.jsonl");
                     if (!File.Exists(trPath)) continue;
                     FileInfo fi = new FileInfo(trPath);
                     if (fi.LastWriteTimeUtc < cutoffUtc) continue;
 
+                    if (activeCachePaths != null) activeCachePaths.Add(fi.FullName);
                     CachedFileData cfd = GetOrParseAntigravityFile(fi);
                     List<TurnEntry> turns = cfd.Turns;
 
@@ -1094,9 +1295,10 @@ namespace AIQuotaBar
                     {
                         TurnEntry e = turns[t];
                         if (e.UnixSec > nowUnix + 60) continue;
-                        string lower = string.IsNullOrEmpty(e.Model) ? "" : e.Model.ToLowerInvariant();
-                        bool isClaude = lower.Contains("claude");
-                        ModelPriceRule rule = pricing.Match(e.Model, isClaude ? "claude" : "gemini");
+                        // Align with Antigravity's two quota pools: Gemini pool vs non-Gemini (Claude & GPT) pool.
+                        string familyId = ClassifyFamily(e.Model, "gemini");
+                        bool isClaudePool = familyId != "gemini";
+                        ModelPriceRule rule = pricing.Match(e.Model, isClaudePool ? (familyId == "gpt" ? "gpt" : "claude") : "gemini");
                         double cost = ComputeCost(e, rule);
                         long tot = e.UncachedIn + e.CacheRead + e.CacheWrite + e.Output;
 
@@ -1104,29 +1306,29 @@ namespace AIQuotaBar
                         AddChannelAndFamily(
                             e.UnixSec, rolling30dStart, rolling7dStart,
                             e.UncachedIn, e.CacheRead, e.CacheWrite, e.Output, cost,
-                            isClaude ? chAgyClaude : chAgyGem,
+                            isClaudePool ? chAgyClaude : chAgyGem,
                             families,
-                            ClassifyFamily(e.Model, isClaude ? "claude" : "gemini"),
-                            isClaude ? L10n.T("Antigravity Pool", "反重力池") : "Antigravity");
+                            familyId,
+                            isClaudePool ? L10n.T("Antigravity Pool", "反重力池") : "Antigravity");
 
                         if (e.UnixSec >= rolling7dStart)
                         {
-                            if (isClaude) { convClaudeTokens += tot; convClaudeCost += cost; }
+                            if (isClaudePool) { convClaudeTokens += tot; convClaudeCost += cost; }
                             else { convGemTokens += tot; convGemCost += cost; }
                             convTurns7d++;
                             long ctx = e.UncachedIn + e.CacheRead + e.CacheWrite;
                             if (ctx > convMaxCtx) convMaxCtx = ctx;
                         }
 
-                        if (isClaude)
+                        if (isClaudePool)
                         {
-                            if (e.UnixSec >= c7Start) Accumulate(c7, e, cost);
-                            if (e.UnixSec >= c5Start) Accumulate(c5, e, cost);
+                            if (e.UnixSec >= c7Start && e.UnixSec <= c7End) Accumulate(c7, e, cost);
+                            if (e.UnixSec >= c5Start && e.UnixSec <= c5End) Accumulate(c5, e, cost);
                         }
                         else
                         {
-                            if (e.UnixSec >= g7Start) Accumulate(g7, e, cost);
-                            if (e.UnixSec >= g5Start) Accumulate(g5, e, cost);
+                            if (e.UnixSec >= g7Start && e.UnixSec <= g7End) Accumulate(g7, e, cost);
+                            if (e.UnixSec >= g5Start && e.UnixSec <= g5End) Accumulate(g5, e, cost);
                         }
                     }
 
@@ -1166,6 +1368,46 @@ namespace AIQuotaBar
             outClaude.HasAny = c7.TotalTokens > 0 || c5.TotalTokens > 0;
         }
 
+        internal static void AddClaudeFingerprint(HashSet<string> fps, long unixSec, long inTok, long outTok, long caR, long caW)
+        {
+            if (fps == null) return;
+            long bucket = unixSec / 30L;
+            string tail = string.Format(CultureInfo.InvariantCulture, ":{0}:{1}:{2}:{3}", inTok, outTok, caR, caW);
+            fps.Add((bucket - 1).ToString(CultureInfo.InvariantCulture) + tail);
+            fps.Add(bucket.ToString(CultureInfo.InvariantCulture) + tail);
+            fps.Add((bucket + 1).ToString(CultureInfo.InvariantCulture) + tail);
+        }
+
+        internal static bool IsCcSwitchClaudeDuplicate(HashSet<string> nativeFps, CcSwitchLogRow r)
+        {
+            if (nativeFps == null || nativeFps.Count == 0 || r == null) return false;
+            long bucket = r.CreatedAtUnix / 30L;
+            string key = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}:{1}:{2}:{3}:{4}",
+                bucket, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheCreationTokens);
+            return nativeFps.Contains(key);
+        }
+
+        internal static string NormalizeCcSwitchAppType(string appType, string dataSource)
+        {
+            string a = string.IsNullOrEmpty(appType) ? "" : appType.Trim().ToLowerInvariant();
+            string ds = string.IsNullOrEmpty(dataSource) ? "" : dataSource.Trim().ToLowerInvariant();
+            if (a == "agy" || a == "antigravity" || a == "gemini" || ds == "agy_session" || ds == "antigravity_session")
+            {
+                return "agy";
+            }
+            if (a == "codex" || a == "openai-codex" || ds == "codex_session")
+            {
+                return "codex";
+            }
+            if (a == "claude" || a == "claude_code" || a == "claude-code" || a == "claudecode" || ds == "claude_session" || ds == "claude_code_session")
+            {
+                return "claude";
+            }
+            return a.Length > 0 ? a : "other";
+        }
+
         private static ProviderUsageStats ScanClaudeCode(
             string configuredClaudeDir,
             PricingConfig pricing,
@@ -1177,6 +1419,8 @@ namespace AIQuotaBar
             List<SessionBurner> allBurners,
             ChannelBreakdown chClaudeCode,
             Dictionary<string, FamilyAccumulator> families,
+            HashSet<string> activeCachePaths,
+            HashSet<string> nativeClaudeFingerprints,
             ref long monthTokens,
             ref double monthCost)
         {
@@ -1196,6 +1440,7 @@ namespace AIQuotaBar
 
             for (int i = 0; i < files.Count; i++)
             {
+                if (activeCachePaths != null) activeCachePaths.Add(files[i].FullName);
                 CachedFileData cfd = GetOrParseClaudeCodeFile(files[i]);
                 List<TurnEntry> turns = cfd.Turns;
                 long sess7dTokens = 0L;
@@ -1207,6 +1452,8 @@ namespace AIQuotaBar
                 {
                     TurnEntry e = turns[t];
                     if (e.UnixSec > nowUnix + 60) continue;
+                    AddClaudeFingerprint(nativeClaudeFingerprints, e.UnixSec, e.UncachedIn, e.Output, e.CacheRead, e.CacheWrite);
+
                     ModelPriceRule rule = pricing.Match(e.Model, "claude");
                     double cost = ComputeCost(e, rule);
                     long tot = e.UncachedIn + e.CacheRead + e.CacheWrite + e.Output;
@@ -1256,6 +1503,8 @@ namespace AIQuotaBar
             return res;
         }
 
+        // Deduplicates streaming Claude Code chunks by message.id, keeping the LAST/MAX cumulative
+        // token counts (especially final output_tokens) rather than keeping only the first chunk.
         internal static List<TurnEntry> ParseClaudeCodeLines(string[] lines, out string title)
         {
             List<TurnEntry> list = new List<TurnEntry>();
@@ -1264,7 +1513,7 @@ namespace AIQuotaBar
 
             JavaScriptSerializer ser = new JavaScriptSerializer();
             ser.MaxJsonLength = 32 * 1024 * 1024;
-            HashSet<string> seenMsgIds = new HashSet<string>(StringComparer.Ordinal);
+            Dictionary<string, TurnEntry> byMsgId = new Dictionary<string, TurnEntry>(StringComparer.Ordinal);
 
             for (int idx = 0; idx < lines.Length; idx++)
             {
@@ -1308,21 +1557,15 @@ namespace AIQuotaBar
 
                     Dictionary<string, object> msg = CodexProvider.GetDict(root, "message");
                     if (msg == null) continue;
-                    object idObj;
-                    if (msg.TryGetValue("id", out idObj) && idObj != null)
-                    {
-                        string mid = idObj.ToString();
-                        if (mid.Length > 0 && !seenMsgIds.Add(mid)) continue;
-                    }
 
                     Dictionary<string, object> usage = CodexProvider.GetDict(msg, "usage");
                     if (usage == null) continue;
 
                     double dIn, dCaR, dCaW, dOut;
-                    long inTok = CodexProvider.TryGetDouble(usage, "input_tokens", out dIn) ? (long)Math.Round(dIn) : 0L;
-                    long caR = CodexProvider.TryGetDouble(usage, "cache_read_input_tokens", out dCaR) ? (long)Math.Round(dCaR) : 0L;
-                    long caW = CodexProvider.TryGetDouble(usage, "cache_creation_input_tokens", out dCaW) ? (long)Math.Round(dCaW) : 0L;
-                    long outTok = CodexProvider.TryGetDouble(usage, "output_tokens", out dOut) ? (long)Math.Round(dOut) : 0L;
+                    long inTok = CodexProvider.TryGetDouble(usage, "input_tokens", out dIn) ? Math.Max(0L, (long)Math.Round(dIn)) : 0L;
+                    long caR = CodexProvider.TryGetDouble(usage, "cache_read_input_tokens", out dCaR) ? Math.Max(0L, (long)Math.Round(dCaR)) : 0L;
+                    long caW = CodexProvider.TryGetDouble(usage, "cache_creation_input_tokens", out dCaW) ? Math.Max(0L, (long)Math.Round(dCaW)) : 0L;
+                    long outTok = CodexProvider.TryGetDouble(usage, "output_tokens", out dOut) ? Math.Max(0L, (long)Math.Round(dOut)) : 0L;
                     if (inTok + caR + caW + outTok <= 0) continue;
 
                     string model = "claude";
@@ -1332,8 +1575,28 @@ namespace AIQuotaBar
                         model = mObj.ToString();
                     }
 
+                    long unixSec = TimeFormatter.ToUnixSeconds(parsedTs);
+                    string mid = "";
+                    object idObj;
+                    if (msg.TryGetValue("id", out idObj) && idObj != null)
+                    {
+                        mid = idObj.ToString();
+                    }
+
+                    TurnEntry existing;
+                    if (mid.Length > 0 && byMsgId.TryGetValue(mid, out existing))
+                    {
+                        if (unixSec >= existing.UnixSec) existing.UnixSec = unixSec;
+                        if (inTok > existing.UncachedIn) existing.UncachedIn = inTok;
+                        if (caR > existing.CacheRead) existing.CacheRead = caR;
+                        if (caW > existing.CacheWrite) existing.CacheWrite = caW;
+                        if (outTok > existing.Output) existing.Output = outTok;
+                        if (model != "claude") existing.Model = model;
+                        continue;
+                    }
+
                     TurnEntry te = new TurnEntry();
-                    te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
+                    te.UnixSec = unixSec;
                     te.Model = model;
                     te.UncachedIn = inTok;
                     te.CacheRead = caR;
@@ -1341,6 +1604,10 @@ namespace AIQuotaBar
                     te.Output = outTok;
                     te.ObservedUsedPct = -1.0;
                     list.Add(te);
+                    if (mid.Length > 0)
+                    {
+                        byMsgId[mid] = te;
+                    }
                 }
                 catch
                 {
@@ -1349,7 +1616,7 @@ namespace AIQuotaBar
             return list;
         }
 
-        private static CachedFileData GetOrParseClaudeCodeFile(FileInfo fi)
+        internal static CachedFileData GetOrParseClaudeCodeFile(FileInfo fi)
         {
             string key = fi.FullName;
             long ticks = fi.LastWriteTimeUtc.Ticks;
@@ -1360,16 +1627,19 @@ namespace AIQuotaBar
                 CachedFileData hit;
                 if (FileCache.TryGetValue(key, out hit) && hit.LastWriteTicks == ticks && hit.FileLength == len)
                 {
+                    hit.LastAccessedTicks = DateTime.UtcNow.Ticks;
                     return hit;
                 }
             }
 
             List<TurnEntry> list = new List<TurnEntry>();
             string title = "";
+            bool readOk = false;
             try
             {
                 string[] lines = CodexProvider.ReadLinesShared(key);
                 list = ParseClaudeCodeLines(lines, out title);
+                readOk = true;
             }
             catch
             {
@@ -1386,7 +1656,11 @@ namespace AIQuotaBar
                 Title = title,
                 Turns = list
             };
-            PutFileCache(key, data);
+            // Never poison FileCache on transient IO errors.
+            if (readOk)
+            {
+                PutFileCache(key, data);
+            }
             return data;
         }
 
@@ -1395,7 +1669,8 @@ namespace AIQuotaBar
             long rolling7dStart,
             long nowUnix,
             DateTime day0Local,
-            bool skipClaudeApp,
+            PricingConfig pricing,
+            HashSet<string> nativeClaudeFingerprints,
             List<DailySpendPoint> daily7d,
             ChannelBreakdown chClaudeCode,
             ChannelBreakdown chExtra,
@@ -1403,7 +1678,8 @@ namespace AIQuotaBar
             ref long monthTokens,
             ref double monthCost)
         {
-            List<CcSwitchLogRow> rows = WinSqliteReader.ReadCcSwitchExtraLogs(rolling30dStart, skipClaudeApp);
+            // Read all non-agy/non-codex rows (including claude) and deduplicate granularly per-turn.
+            List<CcSwitchLogRow> rows = WinSqliteReader.ReadCcSwitchExtraLogs(rolling30dStart, false);
             if (rows.Count == 0) return;
 
             HashSet<string> extraApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1411,17 +1687,39 @@ namespace AIQuotaBar
             {
                 CcSwitchLogRow r = rows[i];
                 if (r.CreatedAtUnix <= 0 || r.CreatedAtUnix > nowUnix + 60) continue;
+
+                string normApp = NormalizeCcSwitchAppType(r.AppType, r.DataSource);
+                if (normApp == "agy" || normApp == "codex") continue;
+
+                bool isClaudeApp = normApp == "claude";
+                if (isClaudeApp && IsCcSwitchClaudeDuplicate(nativeClaudeFingerprints, r))
+                {
+                    continue;
+                }
+
                 long tot = r.InputTokens + r.OutputTokens + r.CacheReadTokens + r.CacheCreationTokens;
                 double cost = r.TotalCostUsd;
                 if (tot <= 0 && cost <= 0.0) continue;
 
+                // Fallback to pricing.json when proxy log left total_cost_usd unset (<= 0).
+                if (cost <= 0.0 && tot > 0 && pricing != null)
+                {
+                    ModelPriceRule rule = pricing.Match(r.Model, isClaudeApp ? "claude" : "other");
+                    TurnEntry tmp = new TurnEntry
+                    {
+                        UncachedIn = r.InputTokens,
+                        CacheRead = r.CacheReadTokens,
+                        CacheWrite = r.CacheCreationTokens,
+                        Output = r.OutputTokens
+                    };
+                    cost = ComputeCost(tmp, rule);
+                }
+
                 RecordDailyAnd30d(r.CreatedAtUnix, tot, cost, rolling30dStart, day0Local, daily7d, ref monthTokens, ref monthCost);
 
-                string appLower = string.IsNullOrEmpty(r.AppType) ? "other" : r.AppType.ToLowerInvariant();
-                bool isClaudeApp = appLower == "claude";
                 ChannelBreakdown targetCh = isClaudeApp ? chClaudeCode : chExtra;
                 string famId = ClassifyFamily(r.Model, isClaudeApp ? "claude" : "other");
-                string srcLbl = isClaudeApp ? "Claude Code" : r.AppType;
+                string srcLbl = isClaudeApp ? "Claude Code" : (string.IsNullOrEmpty(r.AppType) ? "Other" : r.AppType);
                 if (!isClaudeApp && !string.IsNullOrEmpty(r.AppType))
                 {
                     extraApps.Add(r.AppType);
@@ -1484,6 +1782,201 @@ namespace AIQuotaBar
             }
         }
 
+        private static bool TryGetStrictJsonLong(Dictionary<string, object> dict, string key, out long value)
+        {
+            value = 0L;
+            if (dict == null) return false;
+            object obj;
+            if (!dict.TryGetValue(key, out obj) || obj == null) return false;
+            if (obj is int) { value = (int)obj; return true; }
+            if (obj is long) { value = (long)obj; return true; }
+            if (obj is double) { value = (long)Math.Round((double)obj); return true; }
+            if (obj is decimal) { value = (long)Math.Round((decimal)obj); return true; }
+            return false;
+        }
+
+        private static string GetJsonString(Dictionary<string, object> dict, string key)
+        {
+            if (dict == null) return "";
+            object obj;
+            if (dict.TryGetValue(key, out obj) && obj is string)
+            {
+                return (string)obj;
+            }
+            return "";
+        }
+
+        private static bool IsRejectedAntigravityEventType(string evType)
+        {
+            if (string.IsNullOrEmpty(evType)) return false;
+            string u = evType.Trim().ToUpperInvariant();
+            return u == "USER_INPUT"
+                || u == "USER_MESSAGE"
+                || u == "TOOL_CALL"
+                || u == "TOOL_RESULT"
+                || u == "TOOL_OUTPUT"
+                || u == "COMMAND_OUTPUT"
+                || u == "SYSTEM"
+                || u == "ERROR"
+                || u == "ARTIFACT"
+                || u == "GENERIC"
+                || u == "NOTIFICATION";
+        }
+
+        private static bool IsAcceptedAntigravityEventType(string evType)
+        {
+            if (string.IsNullOrEmpty(evType)) return false;
+            string u = evType.Trim().ToUpperInvariant();
+            return u == "PLANNER_RESPONSE"
+                || u == "MODEL_RESPONSE"
+                || u == "ASSISTANT_RESPONSE"
+                || u == "LLM_RESPONSE"
+                || u == "CHECKPOINT"
+                || u == "USAGE";
+        }
+
+        private static void ProcessAntigravityLine(
+            string line,
+            int lineIdx,
+            JavaScriptSerializer ser,
+            ref string title,
+            ref string lastModel,
+            List<TurnEntry> list)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+
+            bool maybeTitle = title.Length == 0 && lineIdx <= 8 && line.IndexOf("\"USER_INPUT\"", StringComparison.Ordinal) >= 0;
+            bool maybeUsage = line.IndexOf("\"input_tokens\"", StringComparison.Ordinal) >= 0
+                || line.IndexOf("\"output_tokens\"", StringComparison.Ordinal) >= 0
+                || line.IndexOf("\"usage\"", StringComparison.Ordinal) >= 0;
+            if (!maybeTitle && !maybeUsage) return;
+
+            Dictionary<string, object> root;
+            try
+            {
+                root = ser.DeserializeObject(line) as Dictionary<string, object>;
+            }
+            catch
+            {
+                return;
+            }
+            if (root == null) return;
+
+            string evType = GetJsonString(root, "type");
+            if (string.IsNullOrEmpty(evType)) evType = GetJsonString(root, "event_type");
+
+            if (maybeTitle && string.Equals(evType, "USER_INPUT", StringComparison.OrdinalIgnoreCase))
+            {
+                string cStr = GetJsonString(root, "content");
+                if (!string.IsNullOrEmpty(cStr))
+                {
+                    title = CleanTitle(cStr);
+                }
+                return;
+            }
+
+            if (!maybeUsage) return;
+
+            // Strictly reject non-model event types (user input, tool outputs, errors, generic logs)
+            // so arbitrary JSON text in tool output or prompts can NEVER forge usage turns.
+            if (IsRejectedAntigravityEventType(evType)) return;
+
+            string role = GetJsonString(root, "role").Trim().ToLowerInvariant();
+            if (role == "user" || role == "tool" || role == "system") return;
+
+            // Locate structured token container: nested usage / metadata.usage first, then top-level response fields.
+            Dictionary<string, object> meta = CodexProvider.GetDict(root, "metadata");
+            Dictionary<string, object> usageDict = CodexProvider.GetDict(root, "usage");
+            if (usageDict == null && meta != null)
+            {
+                usageDict = CodexProvider.GetDict(meta, "usage");
+            }
+
+            Dictionary<string, object> tokSource = usageDict;
+            if (tokSource == null)
+            {
+                // Top-level token fields are only trusted on known model response events (or untyped events that have top-level model + numeric tokens).
+                long probeIn, probeOut;
+                bool hasTopNumeric = TryGetStrictJsonLong(root, "input_tokens", out probeIn)
+                    || TryGetStrictJsonLong(root, "output_tokens", out probeOut);
+                if (!hasTopNumeric) return;
+                if (!IsAcceptedAntigravityEventType(evType) && string.IsNullOrEmpty(GetJsonString(root, "model")))
+                {
+                    return;
+                }
+                tokSource = root;
+            }
+
+            string tsStr = GetJsonString(root, "created_at");
+            if (string.IsNullOrEmpty(tsStr)) tsStr = GetJsonString(root, "timestamp");
+            if (string.IsNullOrEmpty(tsStr) && meta != null) tsStr = GetJsonString(meta, "created_at");
+            if (string.IsNullOrEmpty(tsStr)) return;
+
+            DateTime parsed;
+            if (!DateTime.TryParse(
+                tsStr,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out parsed))
+            {
+                return;
+            }
+
+            string model = GetJsonString(root, "model");
+            if (string.IsNullOrEmpty(model) && meta != null) model = GetJsonString(meta, "model");
+            if (string.IsNullOrEmpty(model) && usageDict != null) model = GetJsonString(usageDict, "model");
+            if (!string.IsNullOrEmpty(model))
+            {
+                lastModel = model;
+            }
+            else if (IsAcceptedAntigravityEventType(evType))
+            {
+                model = !string.IsNullOrEmpty(lastModel) ? lastModel : "gemini";
+            }
+            else
+            {
+                return;
+            }
+
+            long inTok = 0L, caRead = 0L, caWrite = 0L, outTok = 0L, tmpVal;
+            if (TryGetStrictJsonLong(tokSource, "input_tokens", out tmpVal) && tmpVal > 0) inTok = tmpVal;
+            if (TryGetStrictJsonLong(tokSource, "cache_read_tokens", out tmpVal) && tmpVal > 0) caRead = tmpVal;
+            else if (TryGetStrictJsonLong(tokSource, "cache_read_input_tokens", out tmpVal) && tmpVal > 0) caRead = tmpVal;
+
+            if (TryGetStrictJsonLong(tokSource, "cache_creation_tokens", out tmpVal) && tmpVal > 0) caWrite = tmpVal;
+            else if (TryGetStrictJsonLong(tokSource, "cache_creation_input_tokens", out tmpVal) && tmpVal > 0) caWrite = tmpVal;
+
+            if (TryGetStrictJsonLong(tokSource, "output_tokens", out tmpVal) && tmpVal > 0) outTok = tmpVal;
+
+            if (inTok + caRead + caWrite + outTok <= 0) return;
+
+            TurnEntry te = new TurnEntry();
+            te.UnixSec = TimeFormatter.ToUnixSeconds(parsed);
+            te.Model = model;
+            te.UncachedIn = inTok;
+            te.CacheRead = caRead;
+            te.CacheWrite = caWrite;
+            te.Output = outTok;
+            te.ObservedUsedPct = -1.0;
+            list.Add(te);
+        }
+
+        internal static List<TurnEntry> ParseAntigravityLines(string[] lines, out string title)
+        {
+            List<TurnEntry> list = new List<TurnEntry>();
+            title = "";
+            if (lines == null) return list;
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = 16 * 1024 * 1024;
+            string lastModel = "";
+            for (int i = 0; i < lines.Length; i++)
+            {
+                ProcessAntigravityLine(lines[i], i + 1, ser, ref title, ref lastModel, list);
+            }
+            return list;
+        }
+
         private static CachedFileData GetOrParseAntigravityFile(FileInfo fi)
         {
             string key = fi.FullName;
@@ -1495,16 +1988,19 @@ namespace AIQuotaBar
                 CachedFileData hit;
                 if (FileCache.TryGetValue(key, out hit) && hit.LastWriteTicks == ticks && hit.FileLength == len)
                 {
+                    hit.LastAccessedTicks = DateTime.UtcNow.Ticks;
                     return hit;
                 }
             }
 
             List<TurnEntry> list = new List<TurnEntry>();
             string title = "";
+            string lastModel = "";
+            bool readOk = false;
             try
             {
                 JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = 8 * 1024 * 1024;
+                ser.MaxJsonLength = 16 * 1024 * 1024;
 
                 using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
@@ -1514,54 +2010,10 @@ namespace AIQuotaBar
                     while ((line = sr.ReadLine()) != null)
                     {
                         lineIdx++;
-                        if (title.Length == 0 && lineIdx <= 5 && line.IndexOf("\"USER_INPUT\"", StringComparison.Ordinal) >= 0)
-                        {
-                            try
-                            {
-                                Dictionary<string, object> obj = ser.DeserializeObject(line) as Dictionary<string, object>;
-                                object cObj;
-                                if (obj != null && obj.TryGetValue("content", out cObj) && cObj != null)
-                                {
-                                    title = CleanTitle(cObj.ToString());
-                                }
-                            }
-                            catch
-                            {
-                            }
-                        }
-
-                        if (line.IndexOf("\"input_tokens\"", StringComparison.Ordinal) < 0) continue;
-
-                        Match mTime = RxCreatedAt.Match(line);
-                        if (!mTime.Success) continue;
-                        DateTime parsed;
-                        if (!DateTime.TryParse(
-                            mTime.Groups[1].Value,
-                            CultureInfo.InvariantCulture,
-                            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                            out parsed))
-                        {
-                            continue;
-                        }
-
-                        Match mModel = RxModel.Match(line);
-                        if (!mModel.Success) continue;
-
-                        long inTok = MatchLong(RxInTok, line);
-                        long caTok = MatchLong(RxCacheRead, line);
-                        long outTok = MatchLong(RxOutTok, line);
-                        if (inTok + caTok + outTok <= 0) continue;
-
-                        TurnEntry te = new TurnEntry();
-                        te.UnixSec = TimeFormatter.ToUnixSeconds(parsed);
-                        te.Model = mModel.Groups[1].Value;
-                        te.UncachedIn = inTok;
-                        te.CacheRead = caTok;
-                        te.Output = outTok;
-                        te.ObservedUsedPct = -1.0;
-                        list.Add(te);
+                        ProcessAntigravityLine(line, lineIdx, ser, ref title, ref lastModel, list);
                     }
                 }
+                readOk = true;
             }
             catch
             {
@@ -1574,8 +2026,202 @@ namespace AIQuotaBar
                 Title = title,
                 Turns = list
             };
-            PutFileCache(key, data);
+            if (readOk)
+            {
+                PutFileCache(key, data);
+            }
             return data;
+        }
+
+        private static void TryExtractWeeklyCodexRateLimit(Dictionary<string, object> rl, out double obsUsed, out long obsReset)
+        {
+            obsUsed = -1.0;
+            obsReset = 0L;
+            if (rl == null) return;
+
+            Dictionary<string, object> prim = CodexProvider.GetDict(rl, "primary");
+            Dictionary<string, object> sec = CodexProvider.GetDict(rl, "secondary");
+
+            Dictionary<string, object> chosen = null;
+            double wmPrim = 0.0, wmSec = 0.0;
+            bool hasWmPrim = prim != null && CodexProvider.TryGetDouble(prim, "window_minutes", out wmPrim);
+            bool hasWmSec = sec != null && CodexProvider.TryGetDouble(sec, "window_minutes", out wmSec);
+
+            if (hasWmSec && wmSec >= 9000.0)
+            {
+                chosen = sec;
+            }
+            else if (hasWmPrim && wmPrim >= 9000.0)
+            {
+                chosen = prim;
+            }
+            else if (!hasWmPrim && prim != null && sec == null)
+            {
+                // Legacy single-window Codex schema without window_minutes defaults to 7d.
+                chosen = prim;
+            }
+
+            if (chosen != null)
+            {
+                double upVal, rsVal;
+                if (CodexProvider.TryGetDouble(chosen, "used_percent", out upVal)) obsUsed = upVal;
+                if (CodexProvider.TryGetDouble(chosen, "resets_at", out rsVal) && rsVal > 0) obsReset = (long)Math.Round(rsVal);
+            }
+        }
+
+        private static void ProcessCodexLine(
+            string line,
+            JavaScriptSerializer ser,
+            ref string sessionModel,
+            ref long prevTotal,
+            ref long prevIn,
+            ref long prevCache,
+            ref long prevCacheWrite,
+            ref long prevOut,
+            List<TurnEntry> list)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+
+            bool hasModelKey = line.IndexOf("\"model\"", StringComparison.Ordinal) >= 0;
+            bool hasUsageKey = line.IndexOf("\"total_token_usage\"", StringComparison.Ordinal) >= 0;
+            if (!hasModelKey && !hasUsageKey) return;
+
+            Dictionary<string, object> root;
+            try
+            {
+                root = ser.DeserializeObject(line) as Dictionary<string, object>;
+            }
+            catch
+            {
+                return;
+            }
+            if (root == null) return;
+
+            Dictionary<string, object> payload = CodexProvider.GetDict(root, "payload");
+
+            // Track mid-session model switches structurally (session_meta, turn_context, or top-level/payload model).
+            if (hasModelKey)
+            {
+                string evType = GetJsonString(root, "type");
+                if (string.IsNullOrEmpty(evType) || evType == "session_meta" || evType == "turn_context" || evType == "event_msg")
+                {
+                    string m = GetJsonString(payload, "model");
+                    if (string.IsNullOrEmpty(m)) m = GetJsonString(root, "model");
+                    if (!string.IsNullOrEmpty(m))
+                    {
+                        sessionModel = m;
+                    }
+                }
+            }
+
+            if (!hasUsageKey) return;
+
+            object tsObj;
+            if (!root.TryGetValue("timestamp", out tsObj) || tsObj == null) return;
+            DateTime parsedTs;
+            if (!DateTime.TryParse(
+                tsObj.ToString(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out parsedTs))
+            {
+                return;
+            }
+
+            Dictionary<string, object> info = CodexProvider.GetDict(payload, "info");
+            Dictionary<string, object> total = CodexProvider.GetDict(info, "total_token_usage");
+            if (total == null) return;
+
+            double dTot, dIn, dCa, dCw, dOut;
+            if (!CodexProvider.TryGetDouble(total, "total_tokens", out dTot)) return;
+            long curTot = (long)Math.Round(dTot);
+            if (curTot == prevTotal) return;
+
+            long curIn = CodexProvider.TryGetDouble(total, "input_tokens", out dIn) ? Math.Max(0L, (long)Math.Round(dIn)) : 0L;
+            long curCa = CodexProvider.TryGetDouble(total, "cached_input_tokens", out dCa) ? Math.Max(0L, (long)Math.Round(dCa)) : 0L;
+            long curCw = CodexProvider.TryGetDouble(total, "cache_write_input_tokens", out dCw) ? Math.Max(0L, (long)Math.Round(dCw)) : 0L;
+            long curOut = CodexProvider.TryGetDouble(total, "output_tokens", out dOut) ? Math.Max(0L, (long)Math.Round(dOut)) : 0L;
+
+            long deltaIn = 0L, deltaCa = 0L, deltaCw = 0L, deltaOut = 0L;
+            if (prevTotal < 0)
+            {
+                deltaIn = curIn;
+                deltaCa = curCa;
+                deltaCw = curCw;
+                deltaOut = curOut;
+            }
+            else if (curTot > prevTotal)
+            {
+                deltaIn = Math.Max(0L, curIn - prevIn);
+                deltaCa = Math.Max(0L, curCa - prevCache);
+                deltaCw = Math.Max(0L, curCw - prevCacheWrite);
+                deltaOut = Math.Max(0L, curOut - prevOut);
+            }
+            else
+            {
+                // Non-monotonic cumulative counter (curTot < prevTotal due to replay/compaction/reset):
+                // use last_token_usage if available & bounded, otherwise reset baseline without double-counting.
+                Dictionary<string, object> lastUsage = CodexProvider.GetDict(info, "last_token_usage");
+                double dLastTot;
+                if (lastUsage != null && CodexProvider.TryGetDouble(lastUsage, "total_tokens", out dLastTot))
+                {
+                    long lastTot = (long)Math.Round(dLastTot);
+                    if (lastTot > 0 && lastTot <= curTot)
+                    {
+                        deltaIn = CodexProvider.TryGetDouble(lastUsage, "input_tokens", out dIn) ? Math.Max(0L, (long)Math.Round(dIn)) : 0L;
+                        deltaCa = CodexProvider.TryGetDouble(lastUsage, "cached_input_tokens", out dCa) ? Math.Max(0L, (long)Math.Round(dCa)) : 0L;
+                        deltaCw = CodexProvider.TryGetDouble(lastUsage, "cache_write_input_tokens", out dCw) ? Math.Max(0L, (long)Math.Round(dCw)) : 0L;
+                        deltaOut = CodexProvider.TryGetDouble(lastUsage, "output_tokens", out dOut) ? Math.Max(0L, (long)Math.Round(dOut)) : 0L;
+                    }
+                }
+                prevTotal = curTot;
+                prevIn = curIn;
+                prevCache = curCa;
+                prevCacheWrite = curCw;
+                prevOut = curOut;
+                if (deltaIn + deltaCa + deltaCw + deltaOut <= 0)
+                {
+                    return;
+                }
+            }
+
+            prevTotal = curTot;
+            prevIn = curIn;
+            prevCache = curCa;
+            prevCacheWrite = curCw;
+            prevOut = curOut;
+
+            double obsUsed;
+            long obsReset;
+            TryExtractWeeklyCodexRateLimit(CodexProvider.GetDict(payload, "rate_limits"), out obsUsed, out obsReset);
+
+            TurnEntry te = new TurnEntry();
+            te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
+            te.Model = sessionModel;
+            te.UncachedIn = Math.Max(0L, deltaIn - deltaCa - deltaCw);
+            te.CacheRead = deltaCa;
+            te.CacheWrite = deltaCw;
+            te.Output = deltaOut;
+            te.ObservedUsedPct = obsUsed;
+            te.ObservedResetUnix = obsReset;
+            list.Add(te);
+        }
+
+        internal static List<TurnEntry> ParseCodexLines(string[] lines)
+        {
+            List<TurnEntry> list = new List<TurnEntry>();
+            if (lines == null) return list;
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = 32 * 1024 * 1024;
+            string sessionModel = "codex";
+            long prevTotal = -1L, prevIn = 0L, prevCache = 0L, prevCacheWrite = 0L, prevOut = 0L;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                ProcessCodexLine(lines[i], ser, ref sessionModel, ref prevTotal, ref prevIn, ref prevCache, ref prevCacheWrite, ref prevOut, list);
+            }
+            return list;
         }
 
         private static CachedFileData GetOrParseCodexFile(FileInfo fi)
@@ -1589,21 +2235,19 @@ namespace AIQuotaBar
                 CachedFileData hit;
                 if (FileCache.TryGetValue(key, out hit) && hit.LastWriteTicks == ticks && hit.FileLength == len)
                 {
+                    hit.LastAccessedTicks = DateTime.UtcNow.Ticks;
                     return hit;
                 }
             }
 
             List<TurnEntry> list = new List<TurnEntry>();
+            bool readOk = false;
             try
             {
                 JavaScriptSerializer ser = new JavaScriptSerializer();
                 ser.MaxJsonLength = 32 * 1024 * 1024;
                 string sessionModel = "codex";
-
-                long prevTotal = -1L;
-                long prevIn = 0L;
-                long prevCache = 0L;
-                long prevOut = 0L;
+                long prevTotal = -1L, prevIn = 0L, prevCache = 0L, prevCacheWrite = 0L, prevOut = 0L;
 
                 using (FileStream fs = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
@@ -1611,92 +2255,10 @@ namespace AIQuotaBar
                     string line;
                     while ((line = sr.ReadLine()) != null)
                     {
-                        if (line.IndexOf("\"model\"", StringComparison.Ordinal) >= 0 && sessionModel == "codex")
-                        {
-                            Match mm = RxModel.Match(line);
-                            if (mm.Success && !string.IsNullOrEmpty(mm.Groups[1].Value))
-                            {
-                                sessionModel = mm.Groups[1].Value;
-                            }
-                        }
-
-                        if (line.IndexOf("\"total_token_usage\"", StringComparison.Ordinal) < 0) continue;
-
-                        try
-                        {
-                            Dictionary<string, object> root = ser.DeserializeObject(line) as Dictionary<string, object>;
-                            if (root == null) continue;
-
-                            object tsObj;
-                            if (!root.TryGetValue("timestamp", out tsObj) || tsObj == null) continue;
-                            DateTime parsedTs;
-                            if (!DateTime.TryParse(
-                                tsObj.ToString(),
-                                CultureInfo.InvariantCulture,
-                                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                                out parsedTs))
-                            {
-                                continue;
-                            }
-
-                            Dictionary<string, object> payload = CodexProvider.GetDict(root, "payload");
-                            Dictionary<string, object> info = CodexProvider.GetDict(payload, "info");
-                            Dictionary<string, object> total = CodexProvider.GetDict(info, "total_token_usage");
-                            if (total == null) continue;
-
-                            double dTot, dIn, dCa, dOut;
-                            if (!CodexProvider.TryGetDouble(total, "total_tokens", out dTot)) continue;
-                            long curTot = (long)Math.Round(dTot);
-                            if (curTot == prevTotal) continue;
-
-                            long curIn = CodexProvider.TryGetDouble(total, "input_tokens", out dIn) ? (long)Math.Round(dIn) : 0L;
-                            long curCa = CodexProvider.TryGetDouble(total, "cached_input_tokens", out dCa) ? (long)Math.Round(dCa) : 0L;
-                            long curOut = CodexProvider.TryGetDouble(total, "output_tokens", out dOut) ? (long)Math.Round(dOut) : 0L;
-
-                            long deltaIn, deltaCa, deltaOut;
-                            if (prevTotal >= 0 && curTot > prevTotal)
-                            {
-                                deltaIn = Math.Max(0L, curIn - prevIn);
-                                deltaCa = Math.Max(0L, curCa - prevCache);
-                                deltaOut = Math.Max(0L, curOut - prevOut);
-                            }
-                            else
-                            {
-                                deltaIn = curIn;
-                                deltaCa = curCa;
-                                deltaOut = curOut;
-                            }
-                            prevTotal = curTot;
-                            prevIn = curIn;
-                            prevCache = curCa;
-                            prevOut = curOut;
-
-                            double obsUsed = -1.0;
-                            long obsReset = 0L;
-                            Dictionary<string, object> rl = CodexProvider.GetDict(payload, "rate_limits");
-                            Dictionary<string, object> rlPrim = CodexProvider.GetDict(rl, "primary");
-                            if (rlPrim != null)
-                            {
-                                double upVal, rsVal;
-                                if (CodexProvider.TryGetDouble(rlPrim, "used_percent", out upVal)) obsUsed = upVal;
-                                if (CodexProvider.TryGetDouble(rlPrim, "resets_at", out rsVal)) obsReset = (long)Math.Round(rsVal);
-                            }
-
-                            TurnEntry te = new TurnEntry();
-                            te.UnixSec = TimeFormatter.ToUnixSeconds(parsedTs);
-                            te.Model = sessionModel;
-                            te.UncachedIn = Math.Max(0L, deltaIn - deltaCa);
-                            te.CacheRead = deltaCa;
-                            te.Output = deltaOut;
-                            te.ObservedUsedPct = obsUsed;
-                            te.ObservedResetUnix = obsReset;
-                            list.Add(te);
-                        }
-                        catch
-                        {
-                        }
+                        ProcessCodexLine(line, ser, ref sessionModel, ref prevTotal, ref prevIn, ref prevCache, ref prevCacheWrite, ref prevOut, list);
                     }
                 }
+                readOk = true;
             }
             catch
             {
@@ -1709,7 +2271,10 @@ namespace AIQuotaBar
                 Title = "",
                 Turns = list
             };
-            PutFileCache(key, data);
+            if (readOk)
+            {
+                PutFileCache(key, data);
+            }
             return data;
         }
 
@@ -1723,14 +2288,6 @@ namespace AIQuotaBar
             s = s.Trim(':', '-', ' ', '\t', '"', '\'');
             if (s.Length > 24) s = s.Substring(0, 23) + "…";
             return s;
-        }
-
-        private static long MatchLong(Regex rx, string line)
-        {
-            Match m = rx.Match(line);
-            if (!m.Success) return 0L;
-            long val;
-            return long.TryParse(m.Groups[1].Value, out val) ? val : 0L;
         }
     }
 }

@@ -1,12 +1,17 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$tmpDir = Join-Path $root '.tmp\tests'
+if (-not [string]::IsNullOrWhiteSpace($env:TEMP) -and -not $env:TEMP.StartsWith('C:\', [StringComparison]::OrdinalIgnoreCase)) {
+    $tmpDir = Join-Path $env:TEMP 'AIQuotaBar_tests'
+} else {
+    $tmpDir = Join-Path $root '.tmp\tests'
+}
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 $env:TEMP = $tmpDir
 $env:TMP  = $tmpDir
 
-$fw = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$sysRoot = if ([string]::IsNullOrWhiteSpace($env:SystemRoot)) { 'C:\Windows' } else { $env:SystemRoot }
+$fw = Join-Path $sysRoot 'Microsoft.NET\Framework64\v4.0.30319'
 $csc = Join-Path $fw 'csc.exe'
 if (-not (Test-Path $csc)) {
     throw "Could not find .NET Framework 4.x compiler at $csc"
@@ -33,6 +38,7 @@ $sources += Join-Path $root 'tests\AIQuotaBarTests.cs'
 $testExe = Join-Path $tmpDir 'AIQuotaBarTests.exe'
 $argsList = @(
     '/nologo',
+    '/warn:4',
     '/target:exe',
     '/platform:x64',
     '/utf8output',

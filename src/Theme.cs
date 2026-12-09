@@ -137,6 +137,20 @@ namespace AIQuotaBar
             b.Freeze();
             return b;
         }
+
+        public static Color SafeParseColor(string hex, Color fallback)
+        {
+            if (string.IsNullOrEmpty(hex)) return fallback;
+            try
+            {
+                object obj = ColorConverter.ConvertFromString(hex.Trim());
+                if (obj is Color) return (Color)obj;
+            }
+            catch
+            {
+            }
+            return fallback;
+        }
     }
 
     public static class UiFonts
